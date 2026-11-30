@@ -263,7 +263,10 @@ def split_video_if_needed(work_path, output_dir=None, segment_time_sec=None):
 
     if segment_time_sec <= 0:
         if duration_sec > config.YOUTUBE_MAX_DURATION_SEC:
-            logger.warning("Splitting ist abgeschaltet (split_hours = 0), YouTube lehnt Videos über 12 Stunden ab.")
+            logger.warning(
+                "Splitting ist abgeschaltet (split_hours = 0 bzw. manueller Aufruf ohne --split-hours), "
+                "YouTube lehnt Videos über 12 Stunden ab."
+            )
         return [work_path]
 
     if duration_sec <= segment_time_sec:

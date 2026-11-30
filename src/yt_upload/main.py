@@ -25,6 +25,14 @@ def _parse_bool(value):
     raise argparse.ArgumentTypeError(f"Ungültiger Boolean-Wert: '{value}' (erwartet: true/false)")
 
 
+def _parse_split_hours_arg(value):
+    """argparse-Typ-Konverter für --split-hours: Stunden (3.5 oder 3,5, 0 = aus) -> Sekunden."""
+    seconds = config.split_hours_to_sec(value)
+    if seconds is None:
+        raise argparse.ArgumentTypeError(f"Ungültige Split-Länge: '{value}' (erwartet: Stunden >= 0, z.B. 3.5)")
+    return seconds
+
+
 class _HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
     """Wie ArgumentDefaultsHelpFormatter, aber ohne "(default: None)".
 
@@ -82,6 +90,13 @@ def parse_arguments(argv=None):
     parser.add_argument("--tags", help="Kommagetrennte Liste von Tags (Standard: genre-Tag der Datei, sonst default_tags aus upload.conf)")
     
     parser.add_argument("--privacy", choices=["public", "private", "unlisted"], default=None, help="Sichtbarkeit (Standard: private für Artists aus [force_private], sonst privacy_status aus upload.conf, sonst unlisted; mit --publish-at immer private)")
+
+    parser.add_argument(
+        "--split-hours", dest="split_time_sec", type=_parse_split_hours_arg, default=None, metavar="STUNDEN",
+        help="Nur für manuell übergebene Dateien: Videos länger als STUNDEN in Teile dieser Länge splitten "
+             "(Kommazahl erlaubt, z.B. 3.5). Standard: kein Splitting; split_hours und [split_hours] aus "
+             "upload.conf gelten nur für -a/-D"
+    )
 
     parser.add_argument("--thumbnail", help="Pfad zu benutzerdefiniertem Thumbnail-Bild (Standard: eingebettetes Cover, sonst automatisch generiert, falls auto_generate_thumbnail aktiv)")
     parser.add_argument("--playlist", help="Name der Ziel-Playlist (Standard: playlist_name aus upload.conf bzw. Artist bei enable_dynamic_playlists; leer = keine Playlist)")
