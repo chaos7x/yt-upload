@@ -60,6 +60,26 @@ def _arg(args, name, default=None):
     return value if value else default
 
 
+def _choose_segment_time(args, meta, manage_files):
+    """
+    Split-Länge in Sekunden (0 = nicht splitten) für eine neue Verarbeitung:
+    --split-hours -> manueller Aufruf ohne --split-hours: nie splitten ->
+    [split_hours]-Eintrag für den ARTIST-Tag -> split_hours/SPLIT_HOURS.
+    """
+    cli_value = getattr(args, "split_time_sec", None)
+    if cli_value is not None:
+        return cli_value
+    if not manage_files:
+        # Manueller Datei-Upload: nur splitten, wenn ausdrücklich verlangt
+        return 0
+    artist = (meta.get("artist") or "").strip().lower()
+    if artist and artist in config.SPLIT_HOURS_ARTISTS:
+        seconds = config.SPLIT_HOURS_ARTISTS[artist]
+        logger.info(f"✂️ Artist '{meta['artist']}' steht in [split_hours]: Split-Länge {seconds / 3600:g} h.")
+        return seconds
+    return config.SEGMENT_TIME_SEC
+
+
 def process_single_file(file_path, args=None, manage_files=True):
     """
     Steuert die vollständige Verarbeitung einer Datei:
@@ -178,13 +198,14 @@ def process_single_file(file_path, args=None, manage_files=True):
 
     # Ein Retry nach Teil-Upload splittet mit der damals verwendeten Länge,
     # sonst passten die Segmentnamen im Fortschritt nicht mehr zum Inhalt.
+    wanted_segment_time = _choose_segment_time(args, meta, manage_files)
     segment_time = load_progress_segment_time(work_path)
     if segment_time is None:
-        segment_time = config.SEGMENT_TIME_SEC
-    elif segment_time != config.SEGMENT_TIME_SEC:
+        segment_time = wanted_segment_time
+    elif segment_time != wanted_segment_time:
         logger.info(
             f"Fortsetzung eines Teil-Uploads: splitte wie beim ersten Versuch nach "
-            f"{segment_time / 3600:g} h statt nach aktuell {config.SEGMENT_TIME_SEC / 3600:g} h (split_hours)."
+            f"{segment_time / 3600:g} h statt nach aktuell {wanted_segment_time / 3600:g} h."
         )
 
     # Splitting-Prüfung ausführen

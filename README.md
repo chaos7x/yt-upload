@@ -15,7 +15,7 @@ Das Tool verarbeitet eingehende Videodateien, extrahiert eingebettete Metadaten 
   2. **Auto-Batch (`-a` / `--auto`):** Einmaliges Abarbeiten eines Verzeichnisses mit anschließendem Beenden.
   3. **Manuell (CLI):** Upload einzelner Videodateien mit voller Parameterkontrolle.
 * **Metadaten- & Thumbnail-Extraktion:** Liest Titel, Beschreibung, PURL, Genre, Aufnahmedatum und Artist via `ffprobe` aus. Extrahiert automatisch Thumbnails aus MKV-Attachments (JPEG, PNG und WebP, z. B. von `yt-dlp --embed-thumbnail`), MP4-Covern oder generiert ein Frame-Thumbnail.
-* **Verlustfreies FFmpeg-Splitting:** Zertrennt Videos, die länger als `split_hours` sind (Standard 3,5 Stunden), automatisch und ohne Qualitätsverlust (`-c copy`) in durchnummerierte Segmente mit dem Titelzusatz `(Teil n/m)`. YouTubes automatische Transkription ist bei längeren Videos unzuverlässig; 3,5 h wurde durch Tests ermittelt (3 h 20 min hatten noch ein Transkript). `0` schaltet das Splitting ab (YouTube nimmt höchstens 12 Stunden pro Video an).
+* **Verlustfreies FFmpeg-Splitting:** Zertrennt Videos, die länger als `split_hours` sind (Standard 3,5 Stunden), automatisch und ohne Qualitätsverlust (`-c copy`) in durchnummerierte Segmente mit dem Titelzusatz `(Teil n/m)`. YouTubes automatische Transkription ist bei längeren Videos unzuverlässig; 3,5 h wurde durch Tests ermittelt (3 h 20 min hatten noch ein Transkript). `0` schaltet das Splitting ab (YouTube nimmt höchstens 12 Stunden pro Video an). Über die Sektion `[split_hours]` bzw. `SPLIT_HOURS_ARTISTS` lässt sich pro Artist (`ARTIST`-Tag) eine eigene Länge festlegen. Das gilt für Auto-Batch (`-a`) und Dämon (`-D`); manuell übergebene Dateien werden nur mit `--split-hours` gesplittet.
 * **Dynamische Playlist-Verwaltung:** Erstellt und verknüpft Ziel-Playlists automatisch (z. B. auf Basis des `ARTIST`-Tags via `ENABLE_DYNAMIC_PLAYLISTS`).
 * **Erzwungen privat pro Artist:** Videos bestimmter Artists (`ARTIST`-Tag, z. B. Twitch-Kanal von tw-recorder) werden über die Sektion `[force_private]` bzw. `FORCE_PRIVATE_ARTISTS` immer als `private` hochgeladen, etwa um sie vor der Freigabe in YouTube Studio ab 18 einzustufen (per API nicht möglich).
 * **Robustes Retry & Health-Check:** Prüft Videodateien vor dem Upload auf unvollständige Schreibvorgänge / fehlende `moov`-Atome. Bereits erfolgreich hochgeladene Segmente werden bei einem Fehler im nächsten Segment nicht erneut hochgeladen (Fortschritt wird pro Datei persistiert) - fehlgeschlagene Jobs mit Teilfortschritt oder einem reinen API-Kontingent-Limit (`quotaExceeded`) landen in `RETRY_DIR`, komplett fehlerhafte in `CORRUPT_DIR`. Ein optionaler `yt-upload-retry.timer` (siehe unten) verschiebt `RETRY_DIR`-Inhalte periodisch automatisch zurück nach `IN_DIR`.
@@ -500,7 +500,7 @@ yt-upload [-h] [-v] [-f PATH] [-a] [-D] [--healthcheck] [--requeue-retries]
           [--recording-date DATE] [--default-language LANG]
           [--default-audio-language LANG] [--embeddable {true,false}]
           [--credentials-file PATH] [--client-secrets PATH]
-          [--chunksize BYTES] [--open-link]
+          [--chunksize BYTES] [--open-link] [--split-hours STUNDEN]
           [file ...]
 ```
 
@@ -582,7 +582,8 @@ Mit `-f`/`--config PATH` lässt sich stattdessen eine eigene Config-Datei angebe
 #allow_overwrite = true
 
 # Videos länger als so viele Stunden verlustfrei in Teile dieser Länge
-# splitten (Kommazahl erlaubt; 0 = nie splitten; YouTube-Limit 12 h)
+# splitten (Kommazahl erlaubt; 0 = nie splitten; YouTube-Limit 12 h).
+# Nur für -a/-D, manuell übergebene Dateien nur mit --split-hours
 #split_hours = 3.5
 
 # Dateien in done_dir nach so vielen Tagen löschen (ab Ankunft in done_dir;
@@ -619,6 +620,15 @@ Mit `-f`/`--config PATH` lässt sich stattdessen eine eigene Config-Datei angebe
 # Groß-/Kleinschreibung egal; --privacy auf der Kommandozeile hat Vorrang.
 # Zusätzlich per Umgebungsvariable: FORCE_PRIVATE_ARTISTS=kanal1,kanal2
 #streamername = true
+
+[split_hours]
+# Eigene Split-Länge in Stunden für Videos bestimmter Artists (ARTIST-Tag der
+# Datei, bei tw-recorder der Twitch-Kanal, bei yt-dlp der Uploader) statt
+# split_hours aus [settings]; Kommazahl erlaubt, 0 = nie splitten.
+# Groß-/Kleinschreibung egal. Gilt wie split_hours nur für -a und -D.
+# Zusätzlich per Umgebungsvariable (Semikolon als Trenner, da das Komma
+# Dezimaltrenner sein darf): SPLIT_HOURS_ARTISTS="kanal1=5;kanal2=2,5"
+#streamername = 5
 ```
 
 ### Wichtige CLI-Flags
@@ -670,6 +680,9 @@ Mit `-f`/`--config PATH` lässt sich stattdessen eine eigene Config-Datei angebe
 * `--open-link`
   Öffnet nach erfolgreichem Upload die Video-URL im Standardbrowser.
 
+* `--split-hours` `STUNDEN`
+  Splittet manuell übergebene Dateien, die länger als `STUNDEN` sind (Kommazahl erlaubt, z. B. `3.5`). Ohne die Option wird beim manuellen Aufruf **nicht** gesplittet; `split_hours` und `[split_hours]` aus der Config gelten nur für `-a`/`-D`. Achtung: YouTube nimmt höchstens 12 Stunden pro Video an.
+
 ---
 
 ## ⚙️ Umgebungsvariablen (Environment)
@@ -688,7 +701,11 @@ Mit `-f`/`--config PATH` lässt sich stattdessen eine eigene Config-Datei angebe
 
 * `SPLIT_HOURS`
   * **Standard:** `3.5`
-  * **Beschreibung:** Videos, die länger sind, werden vor dem Upload verlustfrei in Teile dieser Länge gesplittet (Stunden, Kommazahl erlaubt, z. B. `3.5`; `0` = nie splitten). Der Standard 3,5 h ist durch Tests ermittelt: Bei längeren Videos ist YouTubes automatische Transkription unzuverlässig. Entspricht `split_hours` in `[settings]`. Ein ungültiger Wert wird mit Warnung ignoriert. Ein in `RETRY_DIR` liegendes, bereits teilweise hochgeladenes Video wird immer mit der Länge des ersten Versuchs weiter gesplittet, damit kein Teil doppelt oder gar nicht hochgeladen wird.
+  * **Beschreibung:** Videos, die länger sind, werden vor dem Upload verlustfrei in Teile dieser Länge gesplittet (Stunden, Kommazahl erlaubt, z. B. `3.5`; `0` = nie splitten). Der Standard 3,5 h ist durch Tests ermittelt: Bei längeren Videos ist YouTubes automatische Transkription unzuverlässig. Entspricht `split_hours` in `[settings]`. Ein ungültiger Wert wird mit Warnung ignoriert. Ein in `RETRY_DIR` liegendes, bereits teilweise hochgeladenes Video wird immer mit der Länge des ersten Versuchs weiter gesplittet, damit kein Teil doppelt oder gar nicht hochgeladen wird. Gilt nur für Auto-Batch (`-a`) und Dämon (`-D`), manuell übergebene Dateien werden nur mit `--split-hours` gesplittet.
+
+* `SPLIT_HOURS_ARTISTS`
+  * **Standard:** leer
+  * **Beschreibung:** Eigene Split-Länge pro Artist (`ARTIST`-Tag, Groß-/Kleinschreibung egal) als `artist=stunden`, mehrere durch Semikolon getrennt, z. B. `kanal1=5;kanal2=2,5` (`0` = nie splitten). Ergänzt bzw. überschreibt Einträge der Sektion `[split_hours]` und hat Vorrang vor `SPLIT_HOURS`. Ungültige Einträge werden mit Warnung ignoriert. Wie `SPLIT_HOURS` nur für `-a`/`-D`.
 
 * `TZ`
   * **Standard:** `UTC`

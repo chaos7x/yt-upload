@@ -4,6 +4,7 @@ ein Retry nach Teil-Upload mit der ursprünglichen Split-Länge weiterarbeitet.
 """
 
 import json
+from argparse import Namespace
 import shutil
 import subprocess
 
@@ -122,7 +123,7 @@ class TestProgressSegmentTime:
 
 
 class TestPipelineUsesStoredSplitLength:
-    def _run(self, pipeline, monkeypatch, tmp_path):
+    def _run(self, pipeline, monkeypatch, tmp_path, args=None):
         video = tmp_path / "video.mkv"
         video.write_bytes(b"fake")
         seen = {}
@@ -138,13 +139,18 @@ class TestPipelineUsesStoredSplitLength:
 
         monkeypatch.setattr(pipeline, "split_video_if_needed", fake_split)
         monkeypatch.setattr(pipeline, "upload_single_video", lambda **_k: "vid")
-        pipeline.process_single_file(str(video), manage_files=False)
+        pipeline.process_single_file(str(video), args=args, manage_files=False)
         return video, seen
 
-    def test_fresh_file_uses_config(self, pipeline, config, monkeypatch, tmp_path):
+    def test_manual_file_is_not_split_by_default(self, pipeline, config, monkeypatch, tmp_path):
         monkeypatch.setattr(config, "SEGMENT_TIME_SEC", 3 * 3600)
         _video, seen = self._run(pipeline, monkeypatch, tmp_path)
-        assert seen["segment_time_sec"] == 3 * 3600
+        assert seen["segment_time_sec"] == 0
+
+    def test_manual_file_uses_cli_split_hours(self, pipeline, config, monkeypatch, tmp_path):
+        monkeypatch.setattr(config, "SEGMENT_TIME_SEC", 3 * 3600)
+        _video, seen = self._run(pipeline, monkeypatch, tmp_path, args=Namespace(split_time_sec=2 * 3600))
+        assert seen["segment_time_sec"] == 2 * 3600
 
     def test_retry_uses_length_from_progress(self, pipeline, config, fileutils, monkeypatch, tmp_path):
         monkeypatch.setattr(config, "SEGMENT_TIME_SEC", 3 * 3600)

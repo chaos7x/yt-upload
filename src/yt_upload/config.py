@@ -210,6 +210,23 @@ _env_blacklist = os.environ.get('DESCRIPTION_BLACKLIST', '')
 DESCRIPTION_BLACKLIST = [w.strip() for w in _env_blacklist.split(',') if w.strip()]
 # ARTIST-Tags (z.B. Twitch-Kanal von tw-recorder), deren Videos immer privat hochgeladen werden
 FORCE_PRIVATE_ARTISTS = []
+# Eigene Split-Länge (Sekunden, 0 = nie splitten) je ARTIST-Tag (kleingeschrieben),
+# aus [split_hours] bzw. SPLIT_HOURS_ARTISTS; gilt nur für Auto-Batch und Dämon
+SPLIT_HOURS_ARTISTS = {}
+
+
+def split_hours_to_sec(value):
+    """
+    Wandelt eine Split-Länge in Stunden (Kommazahl mit Punkt oder Komma erlaubt,
+    0 = aus) in Sekunden um. Liefert None bei ungültigem oder negativem Wert.
+    """
+    try:
+        hours = float(str(value).strip().replace(',', '.'))
+    except ValueError:
+        return None
+    if not math.isfinite(hours) or hours < 0:
+        return None
+    return int(round(hours * 3600))
 
 
 def _parse_split_hours(value, current_sec, source):
@@ -217,15 +234,28 @@ def _parse_split_hours(value, current_sec, source):
     Wandelt split_hours (Stunden, Kommazahl erlaubt, 0 = aus) in Sekunden um.
     Bei ungültigem oder negativem Wert bleibt current_sec mit Warnung erhalten.
     """
-    try:
-        hours = float(str(value).strip().replace(',', '.'))
-    except ValueError:
+    seconds = split_hours_to_sec(value)
+    if seconds is None:
         logger.warning(f"Ungültiger Wert für {source} ({value!r}), behalte {current_sec / 3600:g} h.")
         return current_sec
-    if not math.isfinite(hours) or hours < 0:
-        logger.warning(f"Ungültiger Wert für {source} ({value!r}), behalte {current_sec / 3600:g} h.")
-        return current_sec
-    return int(round(hours * 3600))
+    return seconds
+
+
+def _add_artist_split(target, artist, value, source):
+    """Trägt eine Artist-Split-Länge in target ein; ungültige Werte werden mit Warnung ignoriert."""
+    artist = artist.strip().lower()
+    if not artist:
+        return
+    seconds = split_hours_to_sec(value)
+    if seconds is None:
+        logger.warning(f"Ungültiger Wert für {source} {artist!r} ({value!r}), Eintrag wird ignoriert.")
+        return
+    if seconds > YOUTUBE_MAX_DURATION_SEC:
+        logger.warning(
+            f"{source} {artist!r} = {seconds / 3600:g} liegt über dem YouTube-Limit von 12 Stunden, "
+            "längere Teile lehnt YouTube ab."
+        )
+    target[artist] = seconds
 
 
 # ==============================================================================
@@ -247,7 +277,7 @@ def load_configuration(log_changes=False):
     global AUTO_THUMB_MIN_SEC, AUTO_THUMB_MAX_SEC, ALLOW_OVERWRITE, DYNAMIC_PLAYLISTS
     global ADD_START_TIME_TO_DESCRIPTION, DONE_RETENTION_DAYS, SEGMENT_TIME_SEC
     global CURRENT_CONFIG_HASH
-    global ENABLE_DESCRIPTION_CENSOR, DESCRIPTION_BLACKLIST, FORCE_PRIVATE_ARTISTS
+    global ENABLE_DESCRIPTION_CENSOR, DESCRIPTION_BLACKLIST, FORCE_PRIVATE_ARTISTS, SPLIT_HOURS_ARTISTS
     global LOG_FILE_EXPLICIT
 
     in_dir = IN_DIR
@@ -280,6 +310,7 @@ def load_configuration(log_changes=False):
     # Anders als die Blacklist bei jedem Laden neu aufgebaut, damit ein aus
     # der Config entfernter Eintrag per Hot-Reload auch wieder wegfällt
     force_private = set()
+    split_hours_artists = {}
 
     config = configparser.ConfigParser()
     config_files = []
@@ -397,6 +428,11 @@ def load_configuration(log_changes=False):
                 if val.lower() in ('true', '1', 'yes', 'on', ''):
                     force_private.add(key.strip().lower())
 
+        # Sektion [split_hours] einlesen (Schlüssel = ARTIST-Tag, Wert = Stunden)
+        if 'split_hours' in config:
+            for key in config.options('split_hours'):
+                _add_artist_split(split_hours_artists, key, config.get('split_hours', key), '[split_hours]')
+
     # --- Step 2: Umgebungsvariablen verarbeiten (Höchste Priorität) ---
     IN_DIR = os.environ.get('IN_DIR', in_dir)
     WORK_DIR = os.environ.get('WORK_DIR', work_dir)
@@ -471,6 +507,18 @@ def load_configuration(log_changes=False):
             "längere Teile lehnt YouTube ab."
         )
     SEGMENT_TIME_SEC = segment_time_sec
+
+    # Semikolon als Trenner, da das Komma auch Dezimaltrenner sein darf (2,5)
+    if 'SPLIT_HOURS_ARTISTS' in os.environ:
+        for entry in os.environ['SPLIT_HOURS_ARTISTS'].split(';'):
+            if not entry.strip():
+                continue
+            artist, sep, value = entry.partition('=')
+            if not sep:
+                logger.warning(f"Ungültiger Eintrag in SPLIT_HOURS_ARTISTS ({entry.strip()!r}), erwartet artist=stunden.")
+                continue
+            _add_artist_split(split_hours_artists, artist, value, 'SPLIT_HOURS_ARTISTS')
+    SPLIT_HOURS_ARTISTS = split_hours_artists
 
 
 # Hardcoded-Defaults vor dem ersten Laden festhalten, damit use_config_file()

@@ -105,7 +105,8 @@ class TestPipelineStartTime:
         assert "Aufnahmestart" not in calls[0]["desc"]
 
     def test_split_segments_get_offset_start_times(self, pipeline, config, monkeypatch, tmp_path, utc_tz):
-        monkeypatch.setattr(config, "SEGMENT_TIME_SEC", 36000)
-        calls = _run(pipeline, monkeypatch, tmp_path, DEFAULT_META, segments=2)
+        # Manueller Modus splittet nur mit --split-hours
+        args = Namespace(split_time_sec=36000)
+        calls = _run(pipeline, monkeypatch, tmp_path, DEFAULT_META, segments=2, args=args)
         assert [c["rec_date"] for c in calls] == ["2026-10-01T20:15:00Z", "2026-10-02T06:15:00Z"]
         assert calls[1]["desc"].startswith("Aufnahmestart: 02.10.2026 06:15 UTC")
