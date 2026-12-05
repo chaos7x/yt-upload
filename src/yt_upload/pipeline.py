@@ -11,6 +11,7 @@ from yt_upload import config
 from yt_upload.fileutils import (
     cleanup_work_files,
     clear_segment_progress,
+    is_file_settled,
     load_progress_segment_time,
     load_segment_progress,
     resolve_target_path,
@@ -117,8 +118,23 @@ def process_single_file(file_path, args=None, manage_files=True):
             logger.warning(f"⚠️ Symlink wird nicht verarbeitet (Sicherheitsrisiko): {filename}.")
         return
 
+    # Noch wachsende Datei (z.B. großer Kopiervorgang nach IN_DIR) liegen
+    # lassen statt sie als CORRUPT einzustufen: der Dämon bzw. der nächste
+    # Auto-Batch-Lauf greift sie erneut, sobald sie INCOMING_SETTLE_SEC lang
+    # unverändert ist (find_existing_video() überspringt sie bis dahin).
+    if manage_files and not is_file_settled(file_path):
+        logger.info(
+            f"⏳ Datei wird noch geschrieben (zuletzt vor weniger als {config.INCOMING_SETTLE_SEC}s geändert), "
+            f"bleibt in IN_DIR: {filename}"
+        )
+        return
+
     # Vorab-Prüfung auf Integrität der Quelldatei
     if not is_file_ready_and_valid(file_path):
+        if manage_files and not is_file_settled(file_path):
+            # Während der Prüfung wieder gewachsen: kein Defekt, nur noch nicht fertig
+            logger.info(f"⏳ Datei wurde während der Prüfung weiter geschrieben, bleibt in IN_DIR: {filename}")
+            return
         if manage_files:
             logger.error(f"Datei unvollständig oder ungültig: {filename}. Verschiebe nach CORRUPT...")
             target_corrupt = resolve_target_path(config.CORRUPT_DIR, filename)

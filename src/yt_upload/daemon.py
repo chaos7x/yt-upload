@@ -9,6 +9,7 @@ import signal
 import time
 
 from yt_upload import config
+from yt_upload.fileutils import is_file_settled
 from yt_upload.healthcheck import write_heartbeat
 from yt_upload.pipeline import process_single_file
 
@@ -56,15 +57,25 @@ VIDEO_EXTENSIONS = (".mp4", ".mkv", ".mov", ".m4v", ".webm")
 
 
 def find_existing_video(target_dir=None):
-    """Sucht rekursiv nach kompatiblen Videodateien im Eingangsverzeichnis."""
+    """
+    Sucht rekursiv nach kompatiblen Videodateien im Eingangsverzeichnis.
+    Dateien, die in den letzten config.INCOMING_SETTLE_SEC Sekunden noch
+    verändert wurden (z.B. gerade hineinkopiert), werden übersprungen - sonst
+    griffe der 10-Sekunden-Fallback-Scan im Dämon eine halb kopierte Datei.
+    """
     if target_dir is None:
         target_dir = config.IN_DIR
     if not os.path.isdir(target_dir):
         return None
     for root, _, files in os.walk(target_dir):
         for file in files:
-            if file.lower().endswith(VIDEO_EXTENSIONS):
-                return os.path.join(root, file)
+            if not file.lower().endswith(VIDEO_EXTENSIONS):
+                continue
+            path = os.path.join(root, file)
+            if not is_file_settled(path):
+                logger.debug(f"Datei wird noch geschrieben, übersprungen: {path}")
+                continue
+            return path
     return None
 
 

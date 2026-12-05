@@ -18,7 +18,7 @@ Das Tool verarbeitet eingehende Videodateien, extrahiert eingebettete Metadaten 
 * **Verlustfreies FFmpeg-Splitting:** Zertrennt Videos, die länger als `split_hours` sind (Standard 3,5 Stunden), automatisch und ohne Qualitätsverlust (`-c copy`) in durchnummerierte Segmente mit dem Titelzusatz `(Teil n/m)`. YouTubes automatische Transkription ist bei längeren Videos unzuverlässig; 3,5 h wurde durch Tests ermittelt (3 h 20 min hatten noch ein Transkript). `0` schaltet das Splitting ab (YouTube nimmt höchstens 12 Stunden pro Video an). Über die Sektion `[split_hours]` bzw. `SPLIT_HOURS_ARTISTS` lässt sich pro Artist (`ARTIST`-Tag) eine eigene Länge festlegen. Das gilt für Auto-Batch (`-a`) und Dämon (`-D`); manuell übergebene Dateien werden nur mit `--split-hours` gesplittet.
 * **Dynamische Playlist-Verwaltung:** Erstellt und verknüpft Ziel-Playlists automatisch (z. B. auf Basis des `ARTIST`-Tags via `ENABLE_DYNAMIC_PLAYLISTS`).
 * **Erzwungen privat pro Artist:** Videos bestimmter Artists (`ARTIST`-Tag, z. B. Twitch-Kanal von tw-recorder) werden über die Sektion `[force_private]` bzw. `FORCE_PRIVATE_ARTISTS` immer als `private` hochgeladen, etwa um sie vor der Freigabe in YouTube Studio ab 18 einzustufen (per API nicht möglich).
-* **Robustes Retry & Health-Check:** Prüft Videodateien vor dem Upload auf unvollständige Schreibvorgänge / fehlende `moov`-Atome. Bereits erfolgreich hochgeladene Segmente werden bei einem Fehler im nächsten Segment nicht erneut hochgeladen (Fortschritt wird pro Datei persistiert) - fehlgeschlagene Jobs mit Teilfortschritt oder einem reinen API-Kontingent-Limit (`quotaExceeded`) landen in `RETRY_DIR`, komplett fehlerhafte in `CORRUPT_DIR`. Ein optionaler `yt-upload-retry.timer` (siehe unten) verschiebt `RETRY_DIR`-Inhalte periodisch automatisch zurück nach `IN_DIR`.
+* **Robustes Retry & Health-Check:** Prüft Videodateien vor dem Upload auf unvollständige Schreibvorgänge / fehlende `moov`-Atome. Dateien, die noch geschrieben werden (z.B. eine große Kopie nach `IN_DIR`), bleiben liegen, bis sie `incoming_settle_seconds` (Standard 60 s) unverändert sind. Bereits erfolgreich hochgeladene Segmente werden bei einem Fehler im nächsten Segment nicht erneut hochgeladen (Fortschritt wird pro Datei persistiert) - fehlgeschlagene Jobs mit Teilfortschritt oder einem reinen API-Kontingent-Limit (`quotaExceeded`) landen in `RETRY_DIR`, komplett fehlerhafte in `CORRUPT_DIR`. Ein optionaler `yt-upload-retry.timer` (siehe unten) verschiebt `RETRY_DIR`-Inhalte periodisch automatisch zurück nach `IN_DIR`.
 * **Aufräumen von `DONE_DIR`:** Ein optionaler `yt-upload-purge.timer` (`yt-upload --purge-done`) löscht hochgeladene Originale, sobald sie länger als `done_retention_days` (Standard 7 Tage) in `DONE_DIR` liegen. `CORRUPT_DIR`/`RETRY_DIR` bleiben unangetastet.
 
 Eine Übersicht der internen Architektur (Module, Datenfluss, Diagramm) findet sich in [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -590,6 +590,11 @@ Mit `-f`/`--config PATH` lässt sich stattdessen eine eigene Config-Datei angebe
 # 0 = nie). Wirkt nur mit `yt-upload --purge-done` (yt-upload-purge.timer)
 #done_retention_days = 7
 
+# Datei in incoming erst anfassen, wenn sie so viele Sekunden unverändert ist
+# (schützt noch laufende Kopien vor corrupt_dir; 0 = sofort).
+# Umgebungsvariable: INCOMING_SETTLE_SECONDS
+#incoming_settle_seconds = 60
+
 # Aktiviert die Zensurfunktion für die description
 #enable_description_censor = false
 
@@ -698,6 +703,10 @@ Mit `-f`/`--config PATH` lässt sich stattdessen eine eigene Config-Datei angebe
 * `DONE_RETENTION_DAYS`
   * **Standard:** `7`
   * **Beschreibung:** Mindestalter in Tagen (ab Ankunft in `DONE_DIR`), ab dem `--purge-done` eine Datei löscht. `0` schaltet das Löschen ab. Wirkt nur, wenn `--purge-done` periodisch aufgerufen wird.
+
+* `INCOMING_SETTLE_SECONDS`
+  * **Standard:** `60`
+  * **Beschreibung:** Auto-Batch (`-a`) und Dämon (`-D`) verarbeiten eine Datei in `IN_DIR` erst, wenn sie seit so vielen Sekunden nicht mehr verändert wurde (mtime bzw. ctime). Eine Datei, die gerade noch hineinkopiert wird, bleibt bis dahin unangetastet in `IN_DIR` und landet nicht in `CORRUPT_DIR`. Bei Kopien über stockende Netzlaufwerke höher setzen, `0` = sofort verarbeiten. Entspricht `incoming_settle_seconds` in `[settings]`. Tipp: Große Dateien am besten unter einem anderen Namen bzw. außerhalb von `IN_DIR` (gleiches Dateisystem) kopieren und danach per `mv` hineinschieben, dann ist die Datei beim Erscheinen bereits vollständig.
 
 * `SPLIT_HOURS`
   * **Standard:** `3.5`
