@@ -202,6 +202,10 @@ ADD_START_TIME_TO_DESCRIPTION = True
 # Datei löscht. 0 = nie löschen. Wirkt nur, wenn --purge-done tatsächlich
 # aufgerufen wird (yt-upload-purge.timer/-cron, standardmäßig deaktiviert).
 DONE_RETENTION_DAYS = 7
+# Auto-Batch/Dämon fassen eine Datei in IN_DIR erst an, wenn sie seit so vielen
+# Sekunden nicht mehr verändert wurde (mtime/ctime). Schützt große Dateien, die
+# gerade noch hineinkopiert werden, davor, halb fertig in CORRUPT_DIR zu landen.
+INCOMING_SETTLE_SEC = 60
 
 # Laufzeit-Variablen für Hot-Reload und Zensur-Einstellungen
 CURRENT_CONFIG_HASH = ""
@@ -275,7 +279,7 @@ def load_configuration(log_changes=False):
     global DEFAULT_DESCRIPTION, DEFAULT_TAGS, DEFAULT_CATEGORY, VIDEO_PRIVACY
     global VIDEO_LANGUAGE, ALLOW_EMBEDDING, PLAYLIST_NAME, AUTO_GENERATE_THUMBNAIL
     global AUTO_THUMB_MIN_SEC, AUTO_THUMB_MAX_SEC, ALLOW_OVERWRITE, DYNAMIC_PLAYLISTS
-    global ADD_START_TIME_TO_DESCRIPTION, DONE_RETENTION_DAYS, SEGMENT_TIME_SEC
+    global ADD_START_TIME_TO_DESCRIPTION, DONE_RETENTION_DAYS, SEGMENT_TIME_SEC, INCOMING_SETTLE_SEC
     global CURRENT_CONFIG_HASH
     global ENABLE_DESCRIPTION_CENSOR, DESCRIPTION_BLACKLIST, FORCE_PRIVATE_ARTISTS, SPLIT_HOURS_ARTISTS
     global LOG_FILE_EXPLICIT
@@ -304,6 +308,7 @@ def load_configuration(log_changes=False):
     dynamic_playlists = DYNAMIC_PLAYLISTS
     add_start_time_to_description = ADD_START_TIME_TO_DESCRIPTION
     done_retention_days = DONE_RETENTION_DAYS
+    incoming_settle_sec = INCOMING_SETTLE_SEC
     segment_time_sec = SEGMENT_TIME_SEC
 
     combined_blacklist = set(DESCRIPTION_BLACKLIST) if DESCRIPTION_BLACKLIST else set()
@@ -408,6 +413,12 @@ def load_configuration(log_changes=False):
                 done_retention_days = config.getint('settings', 'done_retention_days', fallback=done_retention_days)
             except ValueError as e:
                 logger.warning(f"Ungültiger Wert für done_retention_days, behalte {done_retention_days}: {e}")
+            try:
+                incoming_settle_sec = config.getint(
+                    'settings', 'incoming_settle_seconds', fallback=incoming_settle_sec
+                )
+            except ValueError as e:
+                logger.warning(f"Ungültiger Wert für incoming_settle_seconds, behalte {incoming_settle_sec}: {e}")
             if config.has_option('settings', 'split_hours'):
                 segment_time_sec = _parse_split_hours(
                     config.get('settings', 'split_hours'), segment_time_sec, 'split_hours'
@@ -498,6 +509,16 @@ def load_configuration(log_changes=False):
                 f"behalte {done_retention_days}."
             )
     DONE_RETENTION_DAYS = max(0, done_retention_days)
+
+    if 'INCOMING_SETTLE_SECONDS' in os.environ:
+        try:
+            incoming_settle_sec = int(os.environ['INCOMING_SETTLE_SECONDS'])
+        except ValueError:
+            logger.warning(
+                f"Ungültiger Wert für INCOMING_SETTLE_SECONDS ({os.environ['INCOMING_SETTLE_SECONDS']!r}), "
+                f"behalte {incoming_settle_sec}."
+            )
+    INCOMING_SETTLE_SEC = max(0, incoming_settle_sec)
 
     if 'SPLIT_HOURS' in os.environ:
         segment_time_sec = _parse_split_hours(os.environ['SPLIT_HOURS'], segment_time_sec, 'SPLIT_HOURS')
