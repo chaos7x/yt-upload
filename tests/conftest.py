@@ -124,6 +124,17 @@ def reset_config_after_test():
         setattr(_config, key, value)
 
 
+@pytest.fixture(autouse=True)
+def no_incoming_settle_delay():
+    """
+    Testdateien sind immer gerade eben erst angelegt; ohne das würde jeder
+    Auto-Batch-/Dämon-Test sie als "wird noch geschrieben" überspringen.
+    Tests für die Wartezeit selbst (test_incoming_settle.py) setzen sie gezielt.
+    """
+    from yt_upload import config as _config
+    _config.INCOMING_SETTLE_SEC = 0
+
+
 def _load_module_from_path(name, path):
     import importlib.util
     spec = importlib.util.spec_from_file_location(name, path)

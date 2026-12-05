@@ -87,6 +87,14 @@
 # Umgebungsvariable: DONE_RETENTION_DAYS
 #done_retention_days = 7
 
+# Auto-Batch (-a) und Dämon (-D) fassen eine Datei in incoming erst an, wenn sie
+# seit so vielen Sekunden unverändert ist (mtime/ctime). Verhindert, dass eine
+# große Datei, die gerade noch hineinkopiert wird, halb fertig als defekt nach
+# corrupt_dir wandert. Bei Kopien über langsame/stockende Netzlaufwerke höher
+# setzen; 0 = sofort verarbeiten (altes Verhalten).
+# Umgebungsvariable: INCOMING_SETTLE_SECONDS
+#incoming_settle_seconds = 60
+
 # Aktiviert die Zensurfunktion für die description
 #enable_description_censor = false
 

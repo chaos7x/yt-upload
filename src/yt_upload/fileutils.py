@@ -22,6 +22,37 @@ from yt_upload import config
 logger = logging.getLogger(__name__)
 
 
+def seconds_since_last_change(file_path):
+    """
+    Sekunden seit der letzten Änderung von Inhalt oder Inode (max. aus mtime
+    und ctime). ctime zählt mit, weil z.B. `rsync -t`/`cp -p` die mtime am
+    Ende auf das alte Quelldatum zurücksetzen - die ctime zeigt trotzdem,
+    dass gerade eben noch jemand an der Datei war. None, falls stat() scheitert.
+    """
+    try:
+        st = os.stat(file_path)
+    except OSError:
+        return None
+    return time.time() - max(st.st_mtime, st.st_ctime)
+
+
+def is_file_settled(file_path, settle_sec=None):
+    """
+    True, wenn die Datei seit mindestens settle_sec Sekunden (Standard:
+    config.INCOMING_SETTLE_SEC) unverändert ist. Eine Datei, die gerade noch
+    in IN_DIR kopiert wird, ist es nicht: jeder Schreibvorgang setzt mtime
+    neu. Ob ein fremder Prozess sie noch offen hält, lässt sich ohne Zugriff
+    auf /proc anderer Nutzer (unter der gehärteten Unit bewusst nicht
+    gegeben) nicht zuverlässig prüfen - die Wartezeit ersetzt das.
+    """
+    if settle_sec is None:
+        settle_sec = config.INCOMING_SETTLE_SEC
+    if settle_sec <= 0:
+        return True
+    age = seconds_since_last_change(file_path)
+    return age is not None and age >= settle_sec
+
+
 def ensure_directories():
     """
     Stellt sicher, dass alle notwendigen Zielverzeichnisse auf dem
