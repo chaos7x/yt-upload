@@ -2,6 +2,7 @@
 Validierung, Metadaten-Extraktion, Splitting, Upload und Aufräumen."""
 
 import contextlib
+import datetime
 import logging
 import os
 import shutil
@@ -16,6 +17,7 @@ from yt_upload.fileutils import (
     load_segment_progress,
     resolve_target_path,
     save_segment_progress,
+    seconds_since_last_change,
 )
 from yt_upload.media import (
     extract_metadata_and_thumb,
@@ -81,7 +83,26 @@ def _choose_segment_time(args, meta, manage_files):
     return config.SEGMENT_TIME_SEC
 
 
-def process_single_file(file_path, args=None, manage_files=True):
+def _size_and_mtime(file_path):
+    try:
+        st = os.stat(file_path)
+    except OSError:
+        return None
+    return (st.st_size, st.st_mtime_ns)
+
+
+def _log_not_settled(file_path, filename):
+    """Meldet, dass eine Datei noch geschrieben wird, mit dem Zeitpunkt, ab dem sie verarbeitet wird."""
+    age = seconds_since_last_change(file_path) or 0.0
+    ready_at = datetime.datetime.now().astimezone() + datetime.timedelta(seconds=max(0.0, config.INCOMING_SETTLE_SEC - age))
+    logger.info(
+        f"⏳ Datei wurde vor {age:.0f}s zuletzt geändert, bleibt bis zur Wartezeit von "
+        f"{config.INCOMING_SETTLE_SEC}s in IN_DIR und wird ab ca. {ready_at:%H:%M:%S} verarbeitet "
+        f"(sofern sie bis dahin nicht weiter wächst): {filename}"
+    )
+
+
+def process_single_file(file_path, args=None, manage_files=True, wait_for_settle=True):
     """
     Steuert die vollständige Verarbeitung einer Datei:
     1. Validierung
@@ -122,18 +143,19 @@ def process_single_file(file_path, args=None, manage_files=True):
     # lassen statt sie als CORRUPT einzustufen: der Dämon bzw. der nächste
     # Auto-Batch-Lauf greift sie erneut, sobald sie INCOMING_SETTLE_SEC lang
     # unverändert ist (find_existing_video() überspringt sie bis dahin).
-    if manage_files and not is_file_settled(file_path):
-        logger.info(
-            f"⏳ Datei wird noch geschrieben (zuletzt vor weniger als {config.INCOMING_SETTLE_SEC}s geändert), "
-            f"bleibt in IN_DIR: {filename}"
-        )
+    # wait_for_settle=False: der Dämon hat die Datei per IN_CLOSE_WRITE/
+    # IN_MOVED_TO bekommen, sie ist also fertig geschrieben bzw. per rename
+    # komplett hineingeschoben - sofort verarbeiten.
+    if manage_files and wait_for_settle and not is_file_settled(file_path):
+        _log_not_settled(file_path, filename)
         return
 
     # Vorab-Prüfung auf Integrität der Quelldatei
+    before = _size_and_mtime(file_path)
     if not is_file_ready_and_valid(file_path):
-        if manage_files and not is_file_settled(file_path):
+        if manage_files and _size_and_mtime(file_path) != before:
             # Während der Prüfung wieder gewachsen: kein Defekt, nur noch nicht fertig
-            logger.info(f"⏳ Datei wurde während der Prüfung weiter geschrieben, bleibt in IN_DIR: {filename}")
+            _log_not_settled(file_path, filename)
             return
         if manage_files:
             logger.error(f"Datei unvollständig oder ungültig: {filename}. Verschiebe nach CORRUPT...")

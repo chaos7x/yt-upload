@@ -95,15 +95,68 @@ def test_file_growing_again_during_check_is_not_corrupt(pipeline, config, tmp_pa
     in_dir, corrupt_dir, _ = _dirs(config, tmp_path, monkeypatch)
     video = in_dir / "gross.mkv"
     video.write_bytes(b"x")
-    config.INCOMING_SETTLE_SEC = 60
-    states = iter([True, False])  # vor der Prüfung ruhig, danach wieder geschrieben
-    monkeypatch.setattr(pipeline, "is_file_settled", lambda *_a, **_k: next(states))
-    monkeypatch.setattr(pipeline, "is_file_ready_and_valid", lambda *_a, **_k: False)
 
+    def _grows(path, *_a, **_k):
+        with open(path, "ab") as f:
+            f.write(b"mehr")
+        return False
+
+    monkeypatch.setattr(pipeline, "is_file_ready_and_valid", _grows)
     pipeline.process_single_file(str(video), args=None)
 
     assert video.is_file()
     assert list(corrupt_dir.iterdir()) == []
+
+
+def test_event_file_skips_settle_wait(pipeline, config, tmp_path, monkeypatch):
+    # Per IN_MOVED_TO/IN_CLOSE_WRITE gemeldet: frische ctime (mv) darf nicht warten
+    in_dir, _, work_dir = _dirs(config, tmp_path, monkeypatch)
+    video = in_dir / "fertig.mkv"
+    video.write_bytes(b"x")
+    config.INCOMING_SETTLE_SEC = 60
+    checked = []
+
+    def _invalid(path, *_a, **_k):
+        checked.append(path)
+        return False
+
+    monkeypatch.setattr(pipeline, "is_file_ready_and_valid", _invalid)
+    pipeline.process_single_file(str(video), args=None, wait_for_settle=False)
+
+    assert checked == [str(video)]
+
+
+def test_not_settled_log_names_time(pipeline, config, tmp_path, monkeypatch, caplog):
+    in_dir, _, _ = _dirs(config, tmp_path, monkeypatch)
+    video = in_dir / "neu.mkv"
+    video.write_bytes(b"x")
+    config.INCOMING_SETTLE_SEC = 60
+    with caplog.at_level("INFO"):
+        pipeline.process_single_file(str(video), args=None)
+    assert "wird ab ca. " in caplog.text
+
+
+class _FakeAdapter:
+    def __init__(self, events):
+        self._events = events
+
+    def event_gen(self, **_k):
+        yield from self._events
+
+
+def test_daemon_marks_event_input(daemon, config, tmp_path):
+    (tmp_path / "v.mkv").write_bytes(b"x")
+    config.INCOMING_SETTLE_SEC = 60  # Scan überspringt die frische Datei
+    adapter = _FakeAdapter([(None, ["IN_MOVED_TO"], str(tmp_path), "v.mkv")])
+    assert daemon.wait_for_input(str(tmp_path), inotify_adapter=adapter) == str(tmp_path / "v.mkv")
+    assert daemon.last_input_from_event is True
+
+
+def test_daemon_scan_input_not_marked(daemon, config, tmp_path):
+    (tmp_path / "v.mkv").write_bytes(b"x")
+    daemon.last_input_from_event = True
+    assert daemon.wait_for_input(str(tmp_path), inotify_adapter=_FakeAdapter([])) == str(tmp_path / "v.mkv")
+    assert daemon.last_input_from_event is False
 
 
 def test_settled_invalid_file_still_goes_to_corrupt(pipeline, config, tmp_path, monkeypatch):

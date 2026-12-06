@@ -90,7 +90,10 @@
 # Auto-Batch (-a) und Dämon (-D) fassen eine Datei in incoming erst an, wenn sie
 # seit so vielen Sekunden unverändert ist (mtime/ctime). Verhindert, dass eine
 # große Datei, die gerade noch hineinkopiert wird, halb fertig als defekt nach
-# corrupt_dir wandert. Bei Kopien über langsame/stockende Netzlaufwerke höher
+# corrupt_dir wandert. Meldet inotify dem Dämon die Datei als fertig
+# geschlossen (IN_CLOSE_WRITE) oder per mv hineingeschoben (IN_MOVED_TO),
+# verarbeitet er sie sofort; die Wartezeit gilt nur für Dateien, die er beim
+# Durchsuchen von incoming findet. Bei Kopien über langsame/stockende Netzlaufwerke höher
 # setzen; 0 = sofort verarbeiten (altes Verhalten).
 # Umgebungsvariable: INCOMING_SETTLE_SECONDS
 #incoming_settle_seconds = 60
