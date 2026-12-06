@@ -706,7 +706,7 @@ Mit `-f`/`--config PATH` lässt sich stattdessen eine eigene Config-Datei angebe
 
 * `INCOMING_SETTLE_SECONDS`
   * **Standard:** `60`
-  * **Beschreibung:** Auto-Batch (`-a`) und Dämon (`-D`) verarbeiten eine Datei in `IN_DIR` erst, wenn sie seit so vielen Sekunden nicht mehr verändert wurde (mtime bzw. ctime). Eine Datei, die gerade noch hineinkopiert wird, bleibt bis dahin unangetastet in `IN_DIR` und landet nicht in `CORRUPT_DIR`. Bei Kopien über stockende Netzlaufwerke höher setzen, `0` = sofort verarbeiten. Entspricht `incoming_settle_seconds` in `[settings]`. Tipp: Große Dateien am besten unter einem anderen Namen bzw. außerhalb von `IN_DIR` (gleiches Dateisystem) kopieren und danach per `mv` hineinschieben, dann ist die Datei beim Erscheinen bereits vollständig.
+  * **Beschreibung:** Auto-Batch (`-a`) und Dämon (`-D`) verarbeiten eine Datei in `IN_DIR` erst, wenn sie seit so vielen Sekunden nicht mehr verändert wurde (mtime bzw. ctime). Eine Datei, die gerade noch hineinkopiert wird, bleibt bis dahin unangetastet in `IN_DIR` und landet nicht in `CORRUPT_DIR`. Meldet inotify dem Dämon eine Datei als fertig geschrieben (`IN_CLOSE_WRITE`) oder per `mv` hineingeschoben (`IN_MOVED_TO`), verarbeitet er sie sofort; die Wartezeit gilt nur für Dateien, die er beim Durchsuchen von `IN_DIR` findet (Start, Auto-Batch, Fallback-Scan alle paar Sekunden). Bei Kopien über stockende Netzlaufwerke höher setzen, `0` = sofort verarbeiten. Entspricht `incoming_settle_seconds` in `[settings]`. Tipp: Große Dateien am besten unter einem anderen Namen bzw. außerhalb von `IN_DIR` (gleiches Dateisystem) kopieren und danach per `mv` hineinschieben, dann ist die Datei beim Erscheinen bereits vollständig.
 
 * `SPLIT_HOURS`
   * **Standard:** `3.5`

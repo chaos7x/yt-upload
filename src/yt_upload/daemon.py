@@ -100,6 +100,14 @@ def run_periodic_tasks(min_interval_sec=10):
     write_heartbeat()
 
 
+# True, wenn wait_for_input() die zuletzt gelieferte Datei über ein
+# IN_CLOSE_WRITE/IN_MOVED_TO-Event bekommen hat: der Schreiber hat sie
+# geschlossen bzw. fertig hineinverschoben, die Wartezeit
+# (INCOMING_SETTLE_SEC) entfällt dann. Funde des Verzeichnis-Scans (Start,
+# 10-s-Fallback, Polling ohne inotify) können dagegen noch wachsen.
+last_input_from_event = False
+
+
 def wait_for_input(target_dir=None, inotify_adapter=None):
     if target_dir is None:
         target_dir = config.IN_DIR
@@ -107,6 +115,8 @@ def wait_for_input(target_dir=None, inotify_adapter=None):
     Blockiert den Prozess im Dämonenmodus, bis eine neue Datei per inotify signalisiert
     oder per Polling-Fallback im Eingangsordner gefunden wird.
     """
+    global last_input_from_event
+    last_input_from_event = False
     config.load_configuration(log_changes=True)
 
     # Prüfe zuerst, ob bereits verarbeitbare Dateien im Ordner liegen
@@ -168,6 +178,7 @@ def wait_for_input(target_dir=None, inotify_adapter=None):
                     full_path = os.path.join(path, filename)
                     if os.path.isfile(full_path):
                         logger.info(f"Datei erfolgreich via inotify erkannt: {full_path}")
+                        last_input_from_event = True
                         return full_path
         except Exception as e:  # noqa: BLE001 - Sicherheitsnetz für den gesamten Inotify-Loop; die inotify-Bibliothek kann diverse, nicht klar typisierte Fehler werfen
             logger.error(f"Fehler beim Inotify-Observer: {e}")
@@ -285,7 +296,7 @@ def run_daemon():
 
             input_file = wait_for_input(config.IN_DIR, inotify_adapter=inotify_adapter)
             if input_file:
-                process_single_file(input_file, args=None)
+                process_single_file(input_file, args=None, wait_for_settle=not last_input_from_event)
     except KeyboardInterrupt:
         # Fallback, falls SIGINT ausnahmsweise doch als Exception ankommt (z.B. wenn
         # install_signal_handlers() den Handler aus irgendeinem Grund nicht setzen konnte).
