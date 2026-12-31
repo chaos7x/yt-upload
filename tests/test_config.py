@@ -227,3 +227,13 @@ def test_invalid_health_stale_seconds_does_not_prevent_start():
     code = "from yt_upload import config; print(config.HEALTH_STALE_SECONDS)"
     res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=False)
     assert res.stdout.strip() == "300", res.stderr
+
+
+def test_broken_config_keeps_force_private_and_split_hours(config, tmp_path, monkeypatch):
+    _load(config, monkeypatch, tmp_path, "[force_private]\nkanal = true\n[split_hours]\nkanal = 2\n")
+    _load(config, monkeypatch, tmp_path, "force_private]\nkanal = true\n")
+    assert config.FORCE_PRIVATE_ARTISTS == ["kanal"]
+    assert config.SPLIT_HOURS_ARTISTS == {"kanal": 7200}
+    # Bewusst entfernte Einträge fallen weiterhin weg
+    _load(config, monkeypatch, tmp_path, "[force_private]\n")
+    assert config.FORCE_PRIVATE_ARTISTS == []

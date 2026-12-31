@@ -329,6 +329,7 @@ def load_configuration(log_changes=False):
     # der Config entfernter Eintrag per Hot-Reload auch wieder wegfällt
     force_private = set()
     split_hours_artists = {}
+    broken_file = False
 
     # interpolation=None: ein "%" (z.B. "100% Gameplay" in default_description)
     # ist sonst ein Syntaxfehler, der beim Auslesen eine Ausnahme wirft
@@ -393,6 +394,14 @@ def load_configuration(log_changes=False):
                 # Hardcoded-Defaults beim allerersten Laden), nur diese eine
                 # Datei wird übersprungen.
                 logger.warning(f"Fehler beim Lesen von {cfg_file}: {e}")
+                broken_file = True
+
+        # Fehlt eine Datei wegen eines Fehlers (z.B. gerade erst halb
+        # gespeichert), die bisherigen Einträge behalten: sonst würden Videos
+        # aus [force_private] bis zur Korrektur nicht-privat hochgeladen.
+        if broken_file:
+            force_private.update(FORCE_PRIVATE_ARTISTS)
+            split_hours_artists.update(SPLIT_HOURS_ARTISTS)
 
         # Sektion [paths] einlesen
         if 'paths' in config:
