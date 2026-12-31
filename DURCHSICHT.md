@@ -83,6 +83,13 @@ mit einem Test, der vorher scheiterte.
 | `118cb06` | `docker run IMAGE -v` brach ab | Docker |
 | `7f73794` | Eine vorhandene Credentials-Datei behielt zu offene Rechte | get-token |
 
+### Nachtrag (1.19.3)
+
+| Was war falsch | Wen trifft es |
+|---|---|
+| Ein Heartbeat aus der Zukunft (Uhr zurückgestellt) galt als gesund, auch bei totem Dämon | vor allem Docker |
+| Nach dem Zurückstellen der Uhr blieben Dateien in incoming liegen, bis die alte Zeit wieder erreicht war | Dämon, `-a` |
+
 ## Verdacht, nicht belegt und nicht geändert
 
 - Nach einem Verbindungsabbruch wird der letzte Block ohne vorherige Statusabfrage erneut gesendet. Google empfiehlt die Abfrage, ein doppelter Upload ist denkbar.
