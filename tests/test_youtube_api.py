@@ -430,3 +430,41 @@ class TestUploadProgressBar:
 
         captured = capsys.readouterr()
         assert "100.0%" in captured.err
+
+
+class TestPlaylistListFailure:
+    def _run(self, youtube_api, monkeypatch, list_responses):
+        class R:
+            def __init__(self, code, data=None):
+                self.status_code, self._data, self.text = code, data or {}, ""
+
+            def json(self):
+                return self._data
+
+        posted = []
+        answers = [R(*a) for a in list_responses]
+        monkeypatch.setattr(youtube_api.time, "sleep", lambda _s: None)
+        monkeypatch.setattr(youtube_api.requests, "get", lambda *_a, **_k: answers.pop(0) if len(answers) > 1 else answers[0])
+        monkeypatch.setattr(youtube_api.requests, "post", lambda url, **_k: posted.append(url) or R(200, {"id": "NEU"}))
+        return youtube_api.add_video_to_playlist("vid", "Meine Liste", "tok"), posted
+
+    def test_no_new_playlist_when_listing_fails(self, youtube_api, monkeypatch):
+        assert self._run(youtube_api, monkeypatch, [(503,)]) == (False, [])
+
+    def test_transient_list_error_is_retried(self, youtube_api, monkeypatch):
+        page = {"items": [{"id": "PL1", "snippet": {"title": "Meine Liste"}}]}
+        ok, posted = self._run(youtube_api, monkeypatch, [(503,), (200, page)])
+        assert ok
+        assert len(posted) == 1 and "playlistItems" in posted[0]
+
+
+def test_many_short_tags_with_spaces_stay_below_api_limit(youtube_api):
+    tags = youtube_api._clean_tags([f"{a} {b}" for a in "abcdefghij" for b in "abcdefghij"])
+    assert sum(len(t) + 2 for t in tags) + len(tags) - 1 <= 500
+
+
+def test_eta_longer_than_a_day(youtube_api, monkeypatch, capsys):
+    clock = iter([0.0, 3600.0])
+    monkeypatch.setattr(youtube_api.time, "monotonic", lambda: next(clock))
+    youtube_api._UploadProgressBar(31).update(1)
+    assert "ETA 30:00:00" in capsys.readouterr().err

@@ -14,7 +14,6 @@ import webbrowser
 import requests
 
 from yt_upload import config
-from yt_upload.fileutils import cleanup_generated_thumbnail
 from yt_upload.healthcheck import write_heartbeat
 from yt_upload.text_utils import (
     get_valid_category_id,
@@ -117,7 +116,7 @@ def get_access_token(cred_file=None, client_secrets_file=None):
                 f"(invalid_grant) - 'get-token' erneut ausführen, um die Datei neu zu erzeugen."
             )
 
-        raise RuntimeError(f"Fehler beim Erneuern des Access Tokens: {res.text}")
+        raise TransientUploadError(f"Fehler beim Erneuern des Access Tokens: {res.text}")
 
     return res.json().get("access_token")
 
@@ -145,6 +144,26 @@ class QuotaExceededError(PermanentUploadError):
     """
 
 
+class AuthorizationError(PermanentUploadError):
+    """Zugangsdaten fehlen/sind unbrauchbar oder das Konto darf gerade nicht hochladen (401/403)."""
+
+
+class SessionExpiredError(PermanentUploadError):
+    """Google kennt die Upload-Session nicht mehr (404/410) - nur ein ganz neuer Upload hilft."""
+
+
+class TransientUploadError(RuntimeError):
+    """Netz-/Serverproblem, das auch nach allen Wiederholungen noch bestand."""
+
+
+# Fehler, die nichts mit der Videodatei zu tun haben: pipeline.py verschiebt
+# die Datei dann nach RETRY_DIR statt CORRUPT_DIR.
+RETRY_LATER_ERRORS = (
+    QuotaExceededError, RefreshTokenRevokedError, AuthorizationError, SessionExpiredError,
+    TransientUploadError, requests.exceptions.RequestException,
+)
+
+
 # reason-Werte, die ein Kontingent-/Limit-Problem statt eines Content-Problems anzeigen,
 # siehe https://developers.google.com/youtube/v3/docs/errors (videos.insert)
 _QUOTA_403_REASONS = {"quotaExceeded"}
@@ -157,6 +176,18 @@ _QUOTA_400_REASONS = {"uploadLimitExceeded", "dailyLimitExceeded"}
 # forbiddenPrivacySetting, ...) ist KEIN abgelaufener Token und löst sich durch
 # Refresh+Retry nicht auf, siehe https://developers.google.com/youtube/v3/docs/errors
 _RETRYABLE_403_REASONS = {"userRateLimitExceeded", "rateLimitExceeded"}
+
+
+# 403-Gründe, die an den Upload-Einstellungen liegen und nicht am Konto
+_SETTINGS_403_REASONS = {"forbiddenLicenseSetting", "forbiddenPrivacySetting"}
+
+
+def _error_class_for_403(reason):
+    if reason in _QUOTA_403_REASONS | _QUOTA_400_REASONS:
+        return QuotaExceededError
+    if reason in _RETRYABLE_403_REASONS:
+        return TransientUploadError
+    return PermanentUploadError if reason in _SETTINGS_403_REASONS else AuthorizationError
 
 
 def _parse_api_error(response_text):
@@ -205,7 +236,7 @@ class _UploadProgressBar:
         bar = "#" * filled + "-" * (self.BAR_WIDTH - filled)
         remaining_bytes = max(self.total_bytes - uploaded_bytes, 0)
         eta_sec = int(remaining_bytes / speed) if speed > 0 else 0
-        eta = time.strftime("%H:%M:%S", time.gmtime(eta_sec))
+        eta = f"{eta_sec // 3600:02d}:{eta_sec // 60 % 60:02d}:{eta_sec % 60:02d}"
         sys.stderr.write(
             f"\r[{bar}] {pct * 100:5.1f}% "
             f"{speed / (1024 * 1024):6.2f} MB/s "
@@ -250,7 +281,7 @@ def _probe_upload_offset(session, upload_url, access_token, file_size, timeout=6
                 pass
         return None, 0
 
-    raise RuntimeError(f"Status-Check fehlgeschlagen ({probe_res.status_code}): {probe_res.text[:500]}")
+    raise TransientUploadError(f"Status-Check fehlgeschlagen ({probe_res.status_code}): {probe_res.text[:500]}")
 
 
 def add_video_to_playlist(video_id, playlist_name, access_token, privacy=config.VIDEO_PRIVACY,
@@ -285,6 +316,7 @@ def add_video_to_playlist(video_id, playlist_name, access_token, privacy=config.
         auth_retry_used = False
 
         # Durchsuche bestehende Playlists des Nutzers
+        list_attempt = 1
         while True:
             list_url = "https://www.googleapis.com/youtube/v3/playlists?part=snippet&mine=true&maxResults=50"
             if next_page:
@@ -298,7 +330,13 @@ def add_video_to_playlist(video_id, playlist_name, access_token, privacy=config.
                 if _refresh_token_if_possible():
                     continue
                 logger.warning(f"Konnte Playlists nicht abrufen ({res.status_code}): {res.text}")
-                break
+                return False
+
+            if res.status_code in (429, 500, 502, 503, 504) and list_attempt < 3:
+                logger.warning(f"YouTube API meldet {res.status_code} beim Playlist-Abruf. Retry {list_attempt}/3...")
+                time.sleep(3 * list_attempt)
+                list_attempt += 1
+                continue
 
             if res.status_code == 200:
                 data = res.json()
@@ -316,8 +354,12 @@ def add_video_to_playlist(video_id, playlist_name, access_token, privacy=config.
                 # reason mitloggen statt blind mit neuem Token zu retryen.
                 reason, message = _parse_api_error(res.text)
                 detail = f"{reason}: {message}" if reason else res.text
-                logger.warning(f"Konnte Playlists nicht abrufen ({res.status_code}): {detail}")
-                break
+                logger.warning(
+                    f"Konnte Playlists nicht abrufen ({res.status_code}): {detail}. "
+                    f"Video {video_id} wurde '{playlist_name}' nicht zugeordnet."
+                )
+                # Nicht neu anlegen: die Playlist existiert vermutlich schon
+                return False
 
         # Falls Playlist nicht existiert, erstelle sie neu
         if not playlist_id:
@@ -411,12 +453,16 @@ def _clean_tags(tags):
 
     final_tags = []
     current_length = 0
+    # Zählweise der API: Tags mit Leerzeichen gelten als in Anführungszeichen gesetzt
+    quoted_length = 0
     for tag in tags_list:
         sanitized_tag = sanitize_text(str(tag)).strip()
         if not sanitized_tag or len(sanitized_tag) > 100:
             continue
-        if current_length + len(sanitized_tag) + 1 <= 400:
+        quoted_cost = len(sanitized_tag) + 1 + (2 if " " in sanitized_tag else 0)
+        if current_length + len(sanitized_tag) + 1 <= 400 and quoted_length + quoted_cost <= 500:
             final_tags.append(sanitized_tag)
+            quoted_length += quoted_cost
             current_length += len(sanitized_tag) + 1
     return final_tags
 
@@ -489,7 +535,7 @@ def _init_upload_session(session, metadata_body, file_size, access_token, cred_f
             if init_attempt < init_max_retries:
                 time.sleep(2 ** init_attempt)
                 continue
-            raise RuntimeError(f"Session-Init nach {init_max_retries} Versuchen fehlgeschlagen: {e}") from e
+            raise TransientUploadError(f"Session-Init nach {init_max_retries} Versuchen fehlgeschlagen: {e}") from e
 
         if init_res.status_code == 200:
             upload_url = init_res.headers.get("Location")
@@ -515,8 +561,7 @@ def _init_upload_session(session, metadata_body, file_size, access_token, cred_f
                 )
                 time.sleep(2 ** init_attempt)
                 continue
-            error_cls = QuotaExceededError if reason in _QUOTA_403_REASONS else PermanentUploadError
-            raise error_cls(
+            raise _error_class_for_403(reason)(
                 f"Nicht behebbarer 403-Fehler bei Session-Init ({reason or 'unbekannt'}): {message or init_res.text[:500]}"
             )
 
@@ -531,11 +576,19 @@ def _init_upload_session(session, metadata_body, file_size, access_token, cred_f
 
         reason, message = _parse_api_error(init_res.text)
         detail = f"{reason}: {message}" if reason else init_res.text[:500]
-        raise RuntimeError(f"Session-Init fehlgeschlagen ({init_res.status_code}): {detail}")
+        if init_res.status_code == 401:
+            error_cls = AuthorizationError
+        elif reason in _QUOTA_400_REASONS:
+            error_cls = QuotaExceededError
+        elif 400 <= init_res.status_code < 500 and init_res.status_code != 429:
+            error_cls = PermanentUploadError
+        else:
+            error_cls = TransientUploadError
+        raise error_cls(f"Session-Init fehlgeschlagen ({init_res.status_code}): {detail}")
 
 
 def _evaluate_chunk_response(put_res, session, upload_url, access_token, file_size,
-                             chunk_len, uploaded_bytes, attempt, max_retries):
+                             attempt, max_retries):
     """
     Wertet die Antwort auf einen Chunk-PUT aus. Gibt (video_id, uploaded_bytes)
     zurück, wenn der Chunk angekommen ist (video_id ist nur bei abgeschlossenem
@@ -550,8 +603,9 @@ def _evaluate_chunk_response(put_res, session, upload_url, access_token, file_si
 
     # 308: Chunk empfangen, Upload noch unvollständig
     if put_res.status_code == 308:
+        # Ohne Range-Header hat der Server laut API-Doku noch nichts gespeichert
         range_hdr = put_res.headers.get("Range")
-        new_offset = uploaded_bytes + chunk_len
+        new_offset = 0
         if range_hdr and "-" in range_hdr:
             with contextlib.suppress(ValueError, IndexError):
                 new_offset = int(range_hdr.split("-")[1]) + 1
@@ -573,8 +627,7 @@ def _evaluate_chunk_response(put_res, session, upload_url, access_token, file_si
         reason, message = _parse_api_error(put_res.text)
         if reason in _RETRYABLE_403_REASONS:
             raise RuntimeError(f"Rate-Limit ({reason}), versuche erneut...")
-        error_cls = QuotaExceededError if reason in _QUOTA_403_REASONS else PermanentUploadError
-        raise error_cls(
+        raise _error_class_for_403(reason)(
             f"Nicht behebbarer 403-Fehler ({reason or 'unbekannt'}): {message or put_res.text[:500]}"
         )
 
@@ -609,7 +662,10 @@ def _evaluate_chunk_response(put_res, session, upload_url, access_token, file_si
     if 400 <= put_res.status_code < 500 and put_res.status_code not in (401, 403, 408, 429):
         reason, message = _parse_api_error(put_res.text)
         detail = f"{reason}: {message}" if reason else put_res.text[:500]
-        error_cls = QuotaExceededError if reason in _QUOTA_400_REASONS else PermanentUploadError
+        if put_res.status_code in (404, 410):
+            error_cls = SessionExpiredError
+        else:
+            error_cls = QuotaExceededError if reason in _QUOTA_400_REASONS else PermanentUploadError
         raise error_cls(f"Nicht behebbarer Fehler ({put_res.status_code}): {detail}")
     raise RuntimeError(f"Transienter Fehler ({put_res.status_code}), versuche erneut...")
 
@@ -622,6 +678,8 @@ def _upload_chunks(session, upload_url, file_path, file_size, chunksize, access_
     max_retries = 5
     video_id = None
     uploaded_bytes = 0
+    best_offset = 0
+    setbacks = 0
     progress_bar = _UploadProgressBar(file_size) if sys.stderr.isatty() else None
 
     with open(file_path, "rb") as f:
@@ -629,8 +687,7 @@ def _upload_chunks(session, upload_url, file_path, file_size, chunksize, access_
             chunk_start = uploaded_bytes
             f.seek(chunk_start)
             chunk = f.read(chunksize)
-            chunk_len = len(chunk)
-            chunk_end = chunk_start + chunk_len - 1
+            chunk_end = chunk_start + len(chunk) - 1
 
             chunk_headers = {
                 "Authorization": f"Bearer {access_token}",
@@ -647,7 +704,7 @@ def _upload_chunks(session, upload_url, file_path, file_size, chunksize, access_
                         raise RuntimeError("Token erneuert, versuche Chunk erneut...")
                     video_id, uploaded_bytes = _evaluate_chunk_response(
                         put_res, session, upload_url, access_token, file_size,
-                        chunk_len, uploaded_bytes, attempt, max_retries
+                        attempt, max_retries
                     )
                     break
 
@@ -658,7 +715,18 @@ def _upload_chunks(session, upload_url, file_path, file_size, chunksize, access_
                     logger.warning(f"Fehler bei Chunk-Upload (Versuch {attempt}/{max_retries}): {e}")
                     time.sleep(2 ** attempt)
             else:
-                raise RuntimeError("Max Retries beim Upload überschritten.")
+                raise TransientUploadError("Max Retries beim Upload überschritten.")
+
+            # Kommt der Serverstand trotz angenommener Chunks nicht voran, nicht
+            # endlos dasselbe senden
+            if video_id is None and uploaded_bytes <= chunk_start:
+                setbacks += 1
+                if setbacks >= max_retries:
+                    raise TransientUploadError(f"Upload kommt nicht voran (Serverstand {uploaded_bytes} von {file_size} Bytes).")
+                time.sleep(2 ** setbacks)
+            elif uploaded_bytes > best_offset:
+                best_offset = uploaded_bytes
+                setbacks = 0
 
             write_heartbeat()
             if progress_bar:
@@ -666,6 +734,14 @@ def _upload_chunks(session, upload_url, file_path, file_size, chunksize, access_
                     progress_bar.finish()
                 else:
                     progress_bar.update(uploaded_bytes)
+
+    if video_id is None:
+        # Alle Bytes bestätigt, aber keine Video-ID: ohne sie gilt der Upload
+        # nicht als gelungen (das Original wanderte sonst nach DONE_DIR).
+        video_id, _ = _probe_upload_offset(session, upload_url, access_token, file_size)
+        if not video_id:
+            raise TransientUploadError("Server hat alle Daten angenommen, aber keine Video-ID geliefert.")
+        logger.info(f"Upload laut Status-Check abgeschlossen. Video-ID: {video_id}")
 
     return video_id
 
@@ -746,7 +822,12 @@ def upload_single_video(
     logger.info(f"Lade hoch via native HTTP REST API ({privacy}): {os.path.basename(file_path)}")
 
     file_size = os.path.getsize(file_path)
-    access_token = get_access_token(cred_file, client_secrets_file)
+    try:
+        access_token = get_access_token(cred_file, client_secrets_file)
+    except requests.exceptions.RequestException:
+        raise
+    except (OSError, ValueError) as e:
+        raise AuthorizationError(f"Zugangsdaten nicht nutzbar: {e}") from e
 
     session = requests.Session()
 
@@ -779,27 +860,26 @@ def upload_single_video(
     except (OSError, ValueError, KeyError, RuntimeError, requests.exceptions.RequestException) as refresh_err:
         logger.warning(f"Token-Refresh vor Post-Upload-Schritten fehlgeschlagen, verwende bestehenden Token: {refresh_err}")
 
-    try:
-        if video_id:
-            if thumb_path and os.path.exists(thumb_path):
-                _set_thumbnail(session, video_id, thumb_path, access_token, cred_file, client_secrets_file)
+    # Das generierte Thumbnail räumt pipeline.py am Ende auf: bei gesplitteten
+    # Videos brauchen es auch die folgenden Teile noch.
+    if video_id:
+        if thumb_path and os.path.exists(thumb_path):
+            _set_thumbnail(session, video_id, thumb_path, access_token, cred_file, client_secrets_file)
 
-            if playlist_name:
-                add_video_to_playlist(
-                    video_id, playlist_name, access_token, privacy,
-                    cred_file=cred_file, client_secrets_file=client_secrets_file
-                )
+        if playlist_name:
+            add_video_to_playlist(
+                video_id, playlist_name, access_token, privacy,
+                cred_file=cred_file, client_secrets_file=client_secrets_file
+            )
 
-            if open_link:
-                v_url = f"https://www.youtube.com/watch?v={video_id}"
-                logger.info(f"Öffne Browser-Link: {v_url}")
-                # Auf einem Headless-Server ohne Browser wirft dies webbrowser.Error, was
-                # den bereits erfolgreichen Upload sonst fälschlich als Fehlschlag markieren würde.
-                try:
-                    webbrowser.open(v_url)
-                except (webbrowser.Error, OSError) as e:
-                    logger.warning(f"Konnte Browser nicht öffnen ({e}): {v_url}")
-    finally:
-        cleanup_generated_thumbnail(thumb_path)
+        if open_link:
+            v_url = f"https://www.youtube.com/watch?v={video_id}"
+            logger.info(f"Öffne Browser-Link: {v_url}")
+            # Auf einem Headless-Server ohne Browser wirft dies webbrowser.Error, was
+            # den bereits erfolgreichen Upload sonst fälschlich als Fehlschlag markieren würde.
+            try:
+                webbrowser.open(v_url)
+            except (webbrowser.Error, OSError) as e:
+                logger.warning(f"Konnte Browser nicht öffnen ({e}): {v_url}")
 
     return video_id

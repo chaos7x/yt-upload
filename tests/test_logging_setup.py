@@ -259,3 +259,15 @@ class TestSetupLoggingFileTrigger:
         assert len(captured["handlers"]) == 1
         assert isinstance(captured["handlers"][0], logging_setup.logging.StreamHandler)
         assert any("nicht beschreibbar" in r.message for r in caplog.records)
+
+
+def test_foreign_process_name_with_cut_umlaut(logging_setup):
+    """Der Kernel kürzt comm auf 15 Bytes, hier mitten im letzten "ü"."""
+    import ctypes
+    libc = ctypes.CDLL(None)
+    before = open("/proc/self/comm", "rb").read().strip()
+    try:
+        libc.prctl(15, "aaaaaaaaaaaaaaü".encode(), 0, 0, 0)  # PR_SET_NAME
+        logging_setup.is_syslog_daemon_running()
+    finally:
+        libc.prctl(15, before, 0, 0, 0)

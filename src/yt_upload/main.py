@@ -6,11 +6,17 @@ import os
 import sys
 
 from yt_upload import __title__, __version__, config
-from yt_upload.daemon import acquire_instance_lock, find_existing_video, run_daemon
+from yt_upload.daemon import (
+    acquire_instance_lock,
+    find_existing_video,
+    recover_work_files,
+    run_daemon,
+)
 from yt_upload.fileutils import ensure_directories, purge_done, requeue_retries
 from yt_upload.healthcheck import run_healthcheck
 from yt_upload.logging_setup import setup_logging
 from yt_upload.pipeline import process_single_file
+from yt_upload.text_utils import truncate_title
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +149,14 @@ def _resolve_file_args(args, index, total):
     if total <= 1 or not args.title:
         return args
     file_args = argparse.Namespace(**vars(args))
-    file_args.title = args.title_template.format(title=args.title, n=index + 1, total=total)
+    title = args.title_template.format(title=args.title, n=index + 1, total=total)
+    # Über 100 Zeichen (YouTube-Limit) den Titel kürzen, nicht die Nummer am Ende
+    overflow = len(title) - 100
+    if 0 < overflow < len(args.title) - 3:
+        title = args.title_template.format(
+            title=truncate_title(args.title, len(args.title) - overflow), n=index + 1, total=total
+        )
+    file_args.title = title
     return file_args
 
 
@@ -222,8 +235,10 @@ def main():
     # daher problemlos parallel zu einem laufenden Dämon einen Einzel-Upload
     # fahren, ohne künstlich mit "Es läuft bereits eine andere Instanz"
     # abgewiesen zu werden.
-    if (args.auto or args.daemon) and not acquire_instance_lock():
-        sys.exit(1)
+    if args.auto or args.daemon:
+        if not acquire_instance_lock():
+            sys.exit(1)
+        recover_work_files()
 
     # Modus 1: Manueller Upload einer oder mehrerer angegebener Dateien
     if args.files:
@@ -236,8 +251,15 @@ def main():
         _apply_description_file(args)
 
         total = len(args.files)
-        for index, file_path in enumerate(args.files):
-            process_single_file(file_path, _resolve_file_args(args, index, total), manage_files=False)
+        failed = [
+            file_path for index, file_path in enumerate(args.files)
+            if not process_single_file(file_path, _resolve_file_args(args, index, total), manage_files=False)
+        ]
+        # Exit-Code 1, damit z.B. `yt-upload video.mp4 && rm video.mp4` bei
+        # einem fehlgeschlagenen Upload nicht das Original löscht.
+        if failed:
+            logger.error(f"{len(failed)} von {total} Datei(en) nicht hochgeladen: {', '.join(failed)}")
+            sys.exit(1)
 
     # Modus 2: Auto-Batch – verarbeitet alle bereits vorhandenen Dateien nacheinander
     elif args.auto:

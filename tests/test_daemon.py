@@ -154,3 +154,57 @@ class TestWaitForInputInotifyShutdown:
         result = daemon.wait_for_input(str(tmp_path), inotify_adapter=adapter)
 
         assert result is None
+
+
+class TestInDirChangedByHotReload:
+    @pytest.fixture(autouse=True)
+    def reload_changes_in_dir(self, daemon, config, monkeypatch, tmp_path):
+        monkeypatch.setattr(daemon, "_shutdown_requested", False)
+        monkeypatch.setattr(daemon, "_last_periodic_tasks_run", float("-inf"))
+        monkeypatch.setattr(daemon, "write_heartbeat", lambda: None)
+        config.IN_DIR = str(tmp_path)
+        loads = []
+
+        def load(**_k):
+            loads.append(1)
+            assert len(loads) < 5, "wartet weiter auf das alte Verzeichnis"
+            if len(loads) > 1:
+                config.IN_DIR = str(tmp_path / "neu")
+
+        monkeypatch.setattr(config, "load_configuration", load)
+        monkeypatch.setattr(daemon.time, "sleep", lambda _s: None)
+
+    def test_polling_returns_to_run_daemon(self, daemon, tmp_path):
+        assert daemon.wait_for_input(str(tmp_path)) is None
+
+    def test_inotify_returns_to_run_daemon(self, daemon, monkeypatch, tmp_path):
+        monkeypatch.setattr(daemon, "HAS_INOTIFY", True)
+
+        class Adapter:
+            def event_gen(self, **_k):
+                yield None
+                pytest.fail("wartet weiter auf das alte Verzeichnis")
+
+        assert daemon.wait_for_input(str(tmp_path), inotify_adapter=Adapter()) is None
+
+
+def test_daemon_survives_unprocessable_file(daemon, config, monkeypatch, tmp_path):
+    monkeypatch.setattr(daemon, "_shutdown_requested", False)
+    monkeypatch.setattr(daemon, "install_signal_handlers", lambda: None)
+    monkeypatch.setattr(daemon, "write_heartbeat", lambda: None)
+    monkeypatch.setattr(config, "load_configuration", lambda **_k: None)
+    monkeypatch.setattr(daemon, "HAS_INOTIFY", False)
+    monkeypatch.setattr(daemon, "wait_for_input", lambda *_a, **_k: "v.mp4")
+    monkeypatch.setattr(daemon.time, "sleep", lambda _s: None)
+    calls = []
+
+    def process(*_a, **_k):
+        calls.append(1)
+        if len(calls) == 2:
+            daemon._shutdown_requested = True
+            return
+        raise PermissionError("kein Schreibrecht")
+
+    monkeypatch.setattr(daemon, "process_single_file", process)
+    daemon.run_daemon()
+    assert len(calls) == 2

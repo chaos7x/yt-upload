@@ -5,6 +5,8 @@ Instanz-Lock und periodische Housekeeping-Aufgaben.
 
 import logging
 import os
+import re
+import shutil
 import signal
 import time
 
@@ -79,6 +81,51 @@ def find_existing_video(target_dir=None):
     return None
 
 
+# Von split_video_if_needed() erzeugte Teile: <stem>_partNN<ext>
+_SEGMENT_NAME = re.compile(r"(?P<stem>.+)_part\d{2,}$", re.DOTALL)
+
+
+def recover_work_files():
+    """
+    Verschiebt Videos, die ein hart beendeter Lauf (Stromausfall, SIGKILL nach
+    dem Stop-Timeout) in WORK_DIR zurückgelassen hat, wieder nach IN_DIR. Nur
+    mit gehaltenem Instanz-Lock aufrufen: dann kann dort keine Datei gerade in
+    Arbeit sein. Der Segment-Fortschritt liegt weiter in WORK_DIR und wird über
+    den Dateinamen wiedergefunden, fertige Teile werden also übersprungen.
+
+    Segmentdateien (_partNN) werden nie einzeln hochgeladen: liegt das Original
+    daneben, erzeugt das erneute Splitting sie neu, sonst nur eine Warnung.
+    Gibt die Anzahl verschobener Dateien zurück.
+    """
+    try:
+        names = sorted(os.listdir(config.WORK_DIR))
+    except OSError:
+        return 0
+
+    moved = 0
+    for name in names:
+        path = os.path.join(config.WORK_DIR, name)
+        stem, ext = os.path.splitext(name)
+        if name.startswith(".") or not ext.lower().endswith(VIDEO_EXTENSIONS) or os.path.islink(path) or not os.path.isfile(path):
+            continue
+        segment = _SEGMENT_NAME.match(stem)
+        if segment:
+            if f"{segment['stem']}{ext}" not in names:
+                logger.warning(f"Segmentdatei ohne Original in WORK_DIR, bitte prüfen: {path}")
+            continue
+        target = os.path.join(config.IN_DIR, name)
+        if os.path.lexists(target):
+            logger.warning(f"Liegen gebliebene Datei {path} nicht zurückgeholt: Name in IN_DIR bereits vorhanden.")
+            continue
+        try:
+            shutil.move(path, target)
+            logger.info(f"🔁 Liegen gebliebene Datei aus WORK_DIR zurück nach IN_DIR verschoben: {name}")
+            moved += 1
+        except OSError as e:
+            logger.error(f"Konnte {path} nicht nach IN_DIR zurückverschieben: {e}")
+    return moved
+
+
 _last_periodic_tasks_run = 0.0
 
 
@@ -117,6 +164,9 @@ def wait_for_input(target_dir=None, inotify_adapter=None):
     """
     global last_input_from_event
     last_input_from_event = False
+    # Ändert ein Hot-Reload während des Wartens IN_DIR, kehrt die Funktion mit
+    # None zurück, damit run_daemon() das neue Verzeichnis überwacht.
+    in_dir_at_start = config.IN_DIR
     config.load_configuration(log_changes=True)
 
     # Prüfe zuerst, ob bereits verarbeitbare Dateien im Ordner liegen
@@ -139,6 +189,8 @@ def wait_for_input(target_dir=None, inotify_adapter=None):
                 return None
             config.load_configuration(log_changes=True)
             write_heartbeat()
+            if in_dir_at_start != config.IN_DIR:
+                return None
             existing = find_existing_video(target_dir)
             if existing:
                 return existing
@@ -157,6 +209,8 @@ def wait_for_input(target_dir=None, inotify_adapter=None):
                     return None
 
                 run_periodic_tasks()
+                if in_dir_at_start != config.IN_DIR:
+                    return None
 
                 if event is None:
                     existing = find_existing_video(target_dir)
@@ -296,7 +350,11 @@ def run_daemon():
 
             input_file = wait_for_input(config.IN_DIR, inotify_adapter=inotify_adapter)
             if input_file:
-                process_single_file(input_file, args=None, wait_for_settle=not last_input_from_event)
+                try:
+                    process_single_file(input_file, args=None, wait_for_settle=not last_input_from_event)
+                except Exception as e:  # noqa: BLE001 - z.B. Verschieben nach WORK_DIR nicht möglich (Rechte, Platte voll): weiterlaufen und später erneut versuchen
+                    logger.error(f"Datei {input_file} konnte nicht verarbeitet werden, neuer Versuch in 10s: {e}")
+                    time.sleep(10)
     except KeyboardInterrupt:
         # Fallback, falls SIGINT ausnahmsweise doch als Exception ankommt (z.B. wenn
         # install_signal_handlers() den Handler aus irgendeinem Grund nicht setzen konnte).
