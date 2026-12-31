@@ -237,3 +237,20 @@ def test_broken_config_keeps_force_private_and_split_hours(config, tmp_path, mon
     # Bewusst entfernte Einträge fallen weiterhin weg
     _load(config, monkeypatch, tmp_path, "[force_private]\n")
     assert config.FORCE_PRIVATE_ARTISTS == []
+
+
+@pytest.mark.parametrize("name", [
+    "IN_DIR", "WORK_DIR", "DONE_DIR", "CORRUPT_DIR", "RETRY_DIR", "CREDENTIALS_FILE", "VIDEO_PRIVACY", "LOG_FILE",
+])
+def test_empty_env_var_counts_as_unset(config, tmp_path, monkeypatch, name):
+    before, explicit_before = getattr(config, name), config.LOG_FILE_EXPLICIT
+    monkeypatch.setenv(name, "")
+    _load(config, monkeypatch, tmp_path, "")
+    assert before and getattr(config, name) == before
+    assert config.LOG_FILE_EXPLICIT == explicit_before
+
+
+def test_on_is_accepted_in_env_like_in_config(config, tmp_path, monkeypatch):
+    monkeypatch.setenv("ENABLE_DYNAMIC_PLAYLISTS", "on")
+    _load(config, monkeypatch, tmp_path, "")
+    assert config.DYNAMIC_PLAYLISTS is True

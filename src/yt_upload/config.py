@@ -74,13 +74,13 @@ def _is_dedicated_mount(path):
 # gemeinsamen Gruppe an; dass WORK_DIR & Co. damit auch fuer tw-recorder/
 # fetchbridge technisch zugreifbar waeren, ist hier bewusst in Kauf genommen
 # (keiner der beiden liest/schreibt dort tatsaechlich).
-IN_DIR = os.environ.get('IN_DIR', "/srv/media-pipeline/incoming")
-WORK_DIR = os.environ.get('WORK_DIR', "/srv/media-pipeline/work")
-DONE_DIR = os.environ.get('DONE_DIR', "/srv/media-pipeline/done")
-CORRUPT_DIR = os.environ.get('CORRUPT_DIR', "/srv/media-pipeline/corrupt")
+IN_DIR = os.environ.get('IN_DIR') or "/srv/media-pipeline/incoming"
+WORK_DIR = os.environ.get('WORK_DIR') or "/srv/media-pipeline/work"
+DONE_DIR = os.environ.get('DONE_DIR') or "/srv/media-pipeline/done"
+CORRUPT_DIR = os.environ.get('CORRUPT_DIR') or "/srv/media-pipeline/corrupt"
 # Für Dateien, bei denen bereits mind. ein Segment erfolgreich hochgeladen wurde, bevor ein Fehler auftrat.
 # Getrennt von CORRUPT_DIR, damit kein versehentlicher Doppel-Upload bereits hochgeladener Segmente droht.
-RETRY_DIR = os.environ.get('RETRY_DIR', "/srv/media-pipeline/retry")
+RETRY_DIR = os.environ.get('RETRY_DIR') or "/srv/media-pipeline/retry"
 
 DEBUG_MODE = os.environ.get('DEBUG', '').lower() in ('true', 'yes', '1')
 os.environ['DEBUG'] = '1' if DEBUG_MODE else '0'
@@ -149,7 +149,7 @@ def _resolve_credentials_file(in_container: bool) -> str:
     Datei meinen.
     """
     default = "/app/oauth/youtube-upload-credentials.json" if in_container else "/etc/yt-upload/youtube-upload-credentials.json"
-    return os.environ.get('CREDENTIALS_FILE', default)
+    return os.environ.get('CREDENTIALS_FILE') or default
 
 
 CREDENTIALS_FILE = _resolve_credentials_file(os.path.exists("/app/oauth"))
@@ -459,18 +459,19 @@ def load_configuration(log_changes=False):
                 _add_artist_split(split_hours_artists, key, config.get('split_hours', key), '[split_hours]')
 
     # --- Step 2: Umgebungsvariablen verarbeiten (Höchste Priorität) ---
-    IN_DIR = os.environ.get('IN_DIR', in_dir)
-    WORK_DIR = os.environ.get('WORK_DIR', work_dir)
-    DONE_DIR = os.environ.get('DONE_DIR', done_dir)
-    CORRUPT_DIR = os.environ.get('CORRUPT_DIR', corrupt_dir)
-    RETRY_DIR = os.environ.get('RETRY_DIR', retry_dir)
-    if 'LOG_FILE' in os.environ:
+    # "or": eine leere Variable (z.B. `IN_DIR=` in .env) gilt als nicht gesetzt
+    IN_DIR = os.environ.get('IN_DIR') or in_dir
+    WORK_DIR = os.environ.get('WORK_DIR') or work_dir
+    DONE_DIR = os.environ.get('DONE_DIR') or done_dir
+    CORRUPT_DIR = os.environ.get('CORRUPT_DIR') or corrupt_dir
+    RETRY_DIR = os.environ.get('RETRY_DIR') or retry_dir
+    if os.environ.get('LOG_FILE'):
         log_file_explicit = True
-    LOG_FILE = os.environ.get('LOG_FILE', log_file)
+    LOG_FILE = os.environ.get('LOG_FILE') or log_file
     LOG_FILE_EXPLICIT = log_file_explicit
-    CREDENTIALS_FILE = os.environ.get('CREDENTIALS_FILE', credentials_file)
+    CREDENTIALS_FILE = os.environ.get('CREDENTIALS_FILE') or credentials_file
 
-    VIDEO_PRIVACY = os.environ.get('VIDEO_PRIVACY', video_privacy)
+    VIDEO_PRIVACY = os.environ.get('VIDEO_PRIVACY') or video_privacy
     VIDEO_LANGUAGE = os.environ.get('VIDEO_LANGUAGE', video_language)
     PLAYLIST_NAME = os.environ.get('PLAYLIST_NAME', playlist_name)
     DEFAULT_DESCRIPTION = os.environ.get('DEFAULT_DESCRIPTION', default_description)
@@ -478,17 +479,17 @@ def load_configuration(log_changes=False):
     DEFAULT_CATEGORY = os.environ.get('DEFAULT_CATEGORY', default_category)
 
     if 'ENABLE_DYNAMIC_PLAYLISTS' in os.environ:
-        DYNAMIC_PLAYLISTS = os.environ['ENABLE_DYNAMIC_PLAYLISTS'].lower() in ('1', 'true', 'yes')
+        DYNAMIC_PLAYLISTS = os.environ['ENABLE_DYNAMIC_PLAYLISTS'].lower() in ('1', 'true', 'yes', 'on')
     else:
         DYNAMIC_PLAYLISTS = dynamic_playlists
 
     if 'ADD_START_TIME_TO_DESCRIPTION' in os.environ:
-        ADD_START_TIME_TO_DESCRIPTION = os.environ['ADD_START_TIME_TO_DESCRIPTION'].lower() in ('1', 'true', 'yes')
+        ADD_START_TIME_TO_DESCRIPTION = os.environ['ADD_START_TIME_TO_DESCRIPTION'].lower() in ('1', 'true', 'yes', 'on')
     else:
         ADD_START_TIME_TO_DESCRIPTION = add_start_time_to_description
 
     if 'ENABLE_DESCRIPTION_CENSOR' in os.environ:
-        ENABLE_DESCRIPTION_CENSOR = os.environ['ENABLE_DESCRIPTION_CENSOR'].lower() in ('1', 'true', 'yes')
+        ENABLE_DESCRIPTION_CENSOR = os.environ['ENABLE_DESCRIPTION_CENSOR'].lower() in ('1', 'true', 'yes', 'on')
     else:
         ENABLE_DESCRIPTION_CENSOR = enable_description_censor
 
