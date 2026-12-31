@@ -96,3 +96,9 @@ class TestGetValidCategoryId:
         assert text_utils.get_valid_category_id("Horror") == "22"
         assert text_utils.get_valid_category_id("Family Feud") == "22"
         assert text_utils.get_valid_category_id("39") == "22"
+
+
+def test_undecodable_filename_bytes_are_removed(text_utils):
+    title = text_utils.sanitize_text(b"K\xfcche".decode("utf-8", "surrogateescape"))
+    assert title == "Kche"
+    title.encode("utf-8")

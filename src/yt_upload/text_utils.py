@@ -178,7 +178,9 @@ def sanitize_text(text):
     text = text.replace("<", "").replace(">", "")
 
     # Steuerzeichen entfernen (NUL, BEL etc.), \n dabei ausdrücklich erhalten
-    cleaned_chars = [c for c in text if c == '\n' or unicodedata.category(c) != 'Cc']
+    # sowie einzelne Surrogates ('Cs'): so stellt Python nicht als UTF-8 lesbare Bytes
+    # eines Dateinamens dar, der ohne title-Tag zum Titel wird - die API nimmt sie nicht an.
+    cleaned_chars = [c for c in text if c == '\n' or unicodedata.category(c) not in ('Cc', 'Cs')]
     result = ''.join(cleaned_chars)
 
     # Nur horizontalen Whitespace (Leerzeichen/Tabs/\r) pro Zeile zusammenfassen -
