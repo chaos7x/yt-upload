@@ -57,3 +57,12 @@ def test_percent_sign_in_filename(media, tmp_path, name):
     segments = media.split_video_if_needed(str(video), str(tmp_path), 1)
     stem = name[:-4]
     assert [os.path.basename(s) for s in segments] == [f"{stem}_part{i:02d}.mkv" for i in range(3)]
+
+
+@pytest.mark.parametrize("name", ["S01:E02.mkv", "-intro.mkv"])
+def test_relative_name_ffmpeg_would_misread(pipeline, media, monkeypatch, tmp_path, name):
+    _make(tmp_path / name)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(media.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(pipeline, "upload_single_video", lambda **_k: "id")
+    assert pipeline.process_single_file(name, manage_files=False)

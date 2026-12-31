@@ -127,6 +127,9 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
 
     Gibt True zurück, wenn alle Teile hochgeladen sind, sonst False.
     """
+    # Absolut, weil ffmpeg einen relativen Namen wie "S01:E02.mkv" als
+    # Protokoll "S01:" liest und einen mit "-" am Anfang als Option.
+    file_path = os.path.abspath(file_path)
     filename = os.path.basename(file_path)
     logger.info(f"--- VERARBEITE DATEI: {filename} ---")
 
