@@ -223,3 +223,19 @@ class TestLongFilenames:
         out = tmp_path / "out"
         out.mkdir()
         assert len(media.split_video_if_needed(str(tmp_path / self.NAME), str(out), 60)) == 2
+
+
+class TestLongTitles:
+    def test_part_number_survives(self, pipeline, env, text_utils):
+        env.meta["title"] = "A" * 100
+        env.split = _two_parts
+        pipeline.process_single_file(str(_video(env.in_dir)))
+        titles = [text_utils.truncate_title(u["title"]) for u in env.uploads]
+        assert [t[-11:] for t in titles] == [" (Teil 1/2)", " (Teil 2/2)"]
+        assert all(len(t) == 100 for t in titles)
+
+    def test_title_template_number_survives(self, main_module):
+        args = Namespace(title="A" * 100, title_template="{title} (Teil {n}/{total})")
+        title = main_module._resolve_file_args(args, 0, 3).title
+        assert len(title) == 100
+        assert title.endswith("... (Teil 1/3)")

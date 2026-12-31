@@ -32,6 +32,7 @@ from yt_upload.text_utils import (
     parse_start_time,
     sanitize_text,
     segment_start_time,
+    truncate_title,
 )
 from yt_upload.youtube_api import QuotaExceededError, upload_single_video
 
@@ -303,7 +304,9 @@ def _upload_work_file(file_path, work_path, filename, args, manage_files, meta, 
 
         part_title = title_base
         if len(segments) > 1:
-            part_title = f"{title_base} (Teil {idx + 1}/{len(segments)})"
+            # Basis kürzen, nicht das Ergebnis: sonst fiele bei langen Titeln gerade die Nummer weg
+            suffix = f" (Teil {idx + 1}/{len(segments)})"
+            part_title = truncate_title(title_base, 100 - len(suffix)) + suffix
 
         # Bei Splitting beginnt jedes Segment um idx * segment_time später
         part_desc = desc_base
