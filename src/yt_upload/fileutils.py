@@ -8,6 +8,8 @@ reinzupacken), weil sowohl pipeline.py als auch youtube_api.py
 pipeline<->youtube_api-Import wäre sonst zirkulär.
 """
 
+import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -33,7 +35,12 @@ def seconds_since_last_change(file_path):
         st = os.stat(file_path)
     except OSError:
         return None
-    return time.time() - max(st.st_mtime, st.st_ctime)
+    now = time.time()
+    # Eine mtime in der Zukunft (falsch gestellte Kamera, FAT-Zeitzone) ist kein
+    # Hinweis auf einen laufenden Schreibvorgang - die Datei gälte sonst bis
+    # dahin als "wird noch geschrieben" und bliebe liegen.
+    mtime = st.st_mtime if st.st_mtime <= now else st.st_ctime
+    return now - max(mtime, st.st_ctime)
 
 
 def is_file_settled(file_path, settle_sec=None):
@@ -121,7 +128,11 @@ def _progress_file_path(work_path):
     """Pfad der Sidecar-JSON-Datei, die bereits erfolgreich hochgeladene Segmente eines Jobs protokolliert."""
     directory = os.path.dirname(work_path)
     filename = os.path.basename(work_path)
-    return os.path.join(directory, f".{filename}.progress.json")
+    name = f".{filename}.progress.json"
+    # Dateisysteme erlauben 255 Bytes pro Name (Umlaute/Emojis zählen mehrfach)
+    if len(os.fsencode(f"{name}.tmp")) > 255:
+        name = f".{hashlib.sha256(os.fsencode(filename)).hexdigest()}.progress.json"
+    return os.path.join(directory, name)
 
 
 # Reservierter Schlüssel in der Progress-Datei: Split-Länge, mit der die
@@ -129,6 +140,18 @@ def _progress_file_path(work_path):
 # auch wenn split_hours inzwischen geändert wurde - sonst hätte z.B. _part01
 # einen anderen Inhalt als das bereits hochgeladene _part01.
 _SEGMENT_TIME_KEY = "__segment_time_sec__"
+# Größe des Originals: die Progress-Datei wird nur über den Dateinamen
+# gefunden, ein anderes Video mit gleichem Namen darf den Fortschritt des
+# ersten nicht übernehmen (seine Teile würden als "schon hochgeladen" übersprungen).
+_FILE_SIZE_KEY = "__file_size__"
+_META_KEYS = (_SEGMENT_TIME_KEY, _FILE_SIZE_KEY)
+
+
+def _file_size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return None
 
 
 def _read_progress_file(work_path):
@@ -138,15 +161,21 @@ def _read_progress_file(work_path):
     try:
         with open(progress_path, encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError) as e:
+        if not isinstance(data, dict):
+            return {}
+        size = _file_size(work_path)
+        if size is not None and data.get(_FILE_SIZE_KEY, size) != size:
+            logger.warning(f"Fortschritt in {progress_path} gehört zu einer anderen Datei gleichen Namens, wird ignoriert.")
+            return {}
+        return data
+    except (OSError, ValueError) as e:  # ValueError: kaputtes JSON oder UTF-8
         logger.warning(f"Konnte Progress-Datei {progress_path} nicht lesen, starte ohne Fortschritt: {e}")
         return {}
 
 
 def load_segment_progress(work_path):
     """Lädt {segment_dateiname: video_id} bereits erfolgreich hochgeladener Segmente, falls vorhanden."""
-    return {k: v for k, v in _read_progress_file(work_path).items() if k != _SEGMENT_TIME_KEY}
+    return {k: v for k, v in _read_progress_file(work_path).items() if k not in _META_KEYS}
 
 
 def load_progress_segment_time(work_path):
@@ -156,22 +185,37 @@ def load_progress_segment_time(work_path):
     enthalten den Wert nicht; sie stammen immer vom festen 10h-Splitting.
     """
     data = _read_progress_file(work_path)
-    if not any(k != _SEGMENT_TIME_KEY for k in data):
+    if not any(k not in _META_KEYS for k in data):
         return None
     value = data.get(_SEGMENT_TIME_KEY, config.LEGACY_SEGMENT_TIME_SEC)
-    return value if isinstance(value, int) and value > 0 else config.LEGACY_SEGMENT_TIME_SEC
+    return value if isinstance(value, int) and value >= 0 else config.LEGACY_SEGMENT_TIME_SEC
 
 
 def save_segment_progress(work_path, progress, segment_time_sec=None):
     """Persistiert den aktuellen Fortschritt sofort nach jedem erfolgreichen Segment-Upload."""
-    progress_path = _progress_file_path(work_path)
     data = dict(progress)
-    if segment_time_sec:
+    if segment_time_sec is not None:
         data[_SEGMENT_TIME_KEY] = int(segment_time_sec)
+        size = _file_size(work_path)
+        if size is not None:
+            data[_FILE_SIZE_KEY] = size
+    _write_progress_file(work_path, data)
+
+
+def _write_progress_file(work_path, data):
+    progress_path = _progress_file_path(work_path)
+    # Erst daneben schreiben, dann ersetzen: ein Abbruch mittendrin (Platte
+    # voll, Stromausfall) ließe sonst auch den bisherigen Fortschritt verschwinden.
+    tmp_path = f"{progress_path}.tmp"
     try:
-        with open(progress_path, "w", encoding="utf-8") as f:
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(data, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, progress_path)
     except OSError as e:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
         logger.warning(f"Konnte Progress-Datei {progress_path} nicht schreiben: {e}")
 
 
@@ -183,6 +227,25 @@ def clear_segment_progress(work_path):
             os.unlink(progress_path)
     except OSError as e:
         logger.warning(f"Konnte Progress-Datei {progress_path} nicht löschen: {e}")
+
+
+def move_to_retry(work_path, filename):
+    """
+    Verschiebt ein Original aus WORK_DIR nach RETRY_DIR und gibt das Ziel zurück.
+    Bekommt es dort wegen einer Namenskollision (ALLOW_OVERWRITE=false) einen
+    anderen Namen, zieht der Fortschritt mit um - er wird beim nächsten Lauf
+    nur über den Dateinamen gefunden, die Segmentnamen sind davon abgeleitet.
+    """
+    data = _read_progress_file(work_path)
+    target = resolve_target_path(config.RETRY_DIR, filename)
+    shutil.move(work_path, target)
+    old_name, new_name = os.path.basename(work_path), os.path.basename(target)
+    if data and new_name != old_name:
+        old_stem, new_stem = os.path.splitext(old_name)[0], os.path.splitext(new_name)[0]
+        renamed = {(new_stem + k[len(old_stem):] if k.startswith(old_stem) else k): v for k, v in data.items()}
+        _write_progress_file(os.path.join(os.path.dirname(work_path), new_name), renamed)
+        clear_segment_progress(work_path)
+    return target
 
 
 def cleanup_work_files(work_paths, is_error=False):

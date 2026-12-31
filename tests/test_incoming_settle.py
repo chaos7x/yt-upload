@@ -185,3 +185,13 @@ def test_config_and_env(config, tmp_path, monkeypatch):
     monkeypatch.setenv("INCOMING_SETTLE_SECONDS", "abc")
     config.load_configuration()
     assert config.INCOMING_SETTLE_SEC == 300
+
+
+def test_future_mtime_does_not_block_forever(fileutils, config, tmp_path, monkeypatch):
+    video = tmp_path / "v.mkv"
+    video.write_bytes(b"x")
+    real_time = fileutils.time.time
+    future = real_time() + 86400
+    os.utime(video, (future, future))
+    monkeypatch.setattr(fileutils.time, "time", lambda: real_time() + 120)
+    assert fileutils.is_file_settled(str(video), 60)

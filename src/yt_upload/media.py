@@ -4,14 +4,27 @@ import contextlib
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import time
 
 from yt_upload import config
+from yt_upload.healthcheck import write_heartbeat
 from yt_upload.text_utils import sanitize_text, truncate_title
 
 logger = logging.getLogger(__name__)
+
+
+def _run(cmd, check):
+    """
+    Startet ffmpeg/ffprobe mit Textausgabe. errors="replace": ffmpeg gibt Tags
+    und Dateinamen unverändert aus, ein Latin-1-Umlaut darin wäre sonst ein
+    UnicodeDecodeError. stdin=DEVNULL: ffmpeg liest sonst Tastendrücke von
+    stdin ("q" bricht z.B. das Splitting ab, ohne einen Fehler zu melden) und
+    verschluckt in `while read f; do yt-upload "$f"; done` die Dateiliste.
+    """
+    return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", check=check)
 
 
 def is_file_ready_and_valid(file_path, wait_interval=5, max_checks=180):
@@ -25,6 +38,7 @@ def is_file_ready_and_valid(file_path, wait_interval=5, max_checks=180):
     last_size = -1
     # Prüfe iterativ, ob die Datei noch von einem externen Prozess geschrieben wird
     for check_num in range(max_checks):
+        write_heartbeat()  # die Prüfung kann bis zu 15 min dauern
         try:
             current_size = os.path.getsize(file_path)
         except OSError as e:
@@ -55,7 +69,7 @@ def is_file_ready_and_valid(file_path, wait_interval=5, max_checks=180):
         "-of", "default=noprint_wrappers=1:nokey=1",
         file_path
     ]
-    res = subprocess.run(cmd_check, capture_output=True, text=True, check=False)
+    res = _run(cmd_check, check=False)
     if res.returncode != 0:
         logger.warning(f"FFprobe-Check fehlgeschlagen (evtl. unvollständig oder ungültiges Format): {os.path.basename(file_path)}")
         return False
@@ -110,7 +124,7 @@ def extract_metadata_and_thumb(file_path):
             "-show_streams",
             file_path
         ]
-        res = subprocess.run(cmd_probe, capture_output=True, text=True, check=True)
+        res = _run(cmd_probe, check=True)
         probe_data = json.loads(res.stdout)
         streams = probe_data.get("streams", [])
 
@@ -151,7 +165,7 @@ def extract_metadata_and_thumb(file_path):
             "ffmpeg", "-y", "-i", file_path,
             "-map", "0:v", "-map", "-0:V", "-frames:v", "1", temp_attach
         ]
-        subprocess.run(cmd_cover, capture_output=True, text=True, check=False)
+        _run(cmd_cover, check=False)
 
         # Bild-Attachments, deren Mimetype ffmpegs Matroska-Demuxer nicht als
         # attached_pic kennt (v.a. image/webp - yt-dlp konvertiert das WebP-
@@ -165,14 +179,14 @@ def extract_metadata_and_thumb(file_path):
                     "ffmpeg", "-y", f"-dump_attachment:{cover_idx}", temp_raw,
                     "-i", file_path, "-t", "0", "-f", "null", "-"
                 ]
-                subprocess.run(cmd_dump, capture_output=True, text=True, check=False)
+                _run(cmd_dump, check=False)
                 if os.path.exists(temp_raw) and os.path.getsize(temp_raw) > 0:
                     cmd_dec = ["ffmpeg", "-y", "-i", temp_raw, "-frames:v", "1", temp_attach]
-                    subprocess.run(cmd_dec, capture_output=True, text=True, check=False)
+                    _run(cmd_dec, check=False)
 
         if os.path.exists(temp_attach) and os.path.getsize(temp_attach) > 0:
             cmd_conv = ["ffmpeg", "-y", "-i", temp_attach, "-q:v", "2", thumb_path]
-            subprocess.run(cmd_conv, capture_output=True, text=True, check=False)
+            _run(cmd_conv, check=False)
 
         # Fallback: Frame an bestimmter Position im Video als Thumbnail rendern
         if (not os.path.exists(thumb_path) or os.path.getsize(thumb_path) == 0) and config.AUTO_GENERATE_THUMBNAIL:
@@ -196,7 +210,7 @@ def extract_metadata_and_thumb(file_path):
                 "-q:v", "2",
                 thumb_path
             ]
-            subprocess.run(cmd_frame, capture_output=True, text=True, check=False)
+            _run(cmd_frame, check=False)
 
             if not os.path.exists(thumb_path) or os.path.getsize(thumb_path) == 0:
                 logger.warning("Seek fehlgeschlagen, versuche ersten Keyframe zu greifen...")
@@ -208,7 +222,7 @@ def extract_metadata_and_thumb(file_path):
                     "-q:v", "2",
                     thumb_path
                 ]
-                subprocess.run(cmd_keyframe, capture_output=True, text=True, check=False)
+                _run(cmd_keyframe, check=False)
 
         if os.path.exists(thumb_path) and os.path.getsize(thumb_path) > 0:
             metadata["thumb_path"] = thumb_path
@@ -226,6 +240,18 @@ def extract_metadata_and_thumb(file_path):
                     os.remove(tmp)
 
     return metadata
+
+
+def _remove_segments(output_dir, base_name, ext):
+    """Löscht die Teile <base_name>_partNN<ext>, aber z.B. nicht <base_name>_party<ext>."""
+    pattern = re.compile(re.escape(base_name) + r"_part\d{2,}" + re.escape(ext))
+    for item in os.listdir(output_dir):
+        if pattern.fullmatch(item):
+            stale_segment = os.path.join(output_dir, item)
+            try:
+                os.remove(stale_segment)
+            except OSError as e:
+                raise RuntimeError(f"Altes Segment kann nicht gelöscht werden: {stale_segment}") from e
 
 
 def split_video_if_needed(work_path, output_dir=None, segment_time_sec=None):
@@ -253,7 +279,7 @@ def split_video_if_needed(work_path, output_dir=None, segment_time_sec=None):
             "-of", "default=noprint_wrappers=1:nokey=1",
             work_path
         ]
-        res = subprocess.run(cmd_probe, capture_output=True, text=True, check=True)
+        res = _run(cmd_probe, check=True)
         duration_sec = float(res.stdout.strip())
     except (subprocess.SubprocessError, OSError, ValueError) as e:
         logger.error(f"Fehler bei Dauer-Ermittlung: {e}")
@@ -275,16 +301,15 @@ def split_video_if_needed(work_path, output_dir=None, segment_time_sec=None):
     logger.info(f"Video überschreitet {segment_time_sec / 3600:g} Stunden. Starte FFmpeg-Splitting...")
     filename = os.path.basename(work_path)
     base_name, ext = os.path.splitext(filename)
-    segment_pattern = os.path.join(output_dir, f"{base_name}_part%02d{ext}")
+    # Platz für "_partNN": Dateisysteme erlauben 255 Bytes pro Name (Umlaute/Emojis zählen mehrfach)
+    max_base = 255 - len(os.fsencode(f"_part000{ext}"))
+    if len(os.fsencode(base_name)) > max_base:
+        base_name = os.fsencode(base_name)[:max_base].decode("utf-8", "ignore")
+    # Ein "%" im Pfad (z.B. "100% Fun.mkv") hält ffmpeg sonst für einen Platzhalter
+    segment_pattern = os.path.join(output_dir, base_name).replace("%", "%%") + f"_part%02d{ext.replace('%', '%%')}"
 
     # Alte Segmente entfernen, falls noch vorhanden
-    for item in os.listdir(output_dir):
-        if item.startswith(f"{base_name}_part") and item.endswith(ext):
-            stale_segment = os.path.join(output_dir, item)
-            try:
-                os.remove(stale_segment)
-            except OSError as e:
-                raise RuntimeError(f"Altes Segment kann nicht gelöscht werden: {stale_segment}") from e
+    _remove_segments(output_dir, base_name, ext)
 
     # Segmentierung verlustfrei mit Stream-Copy ausführen
     cmd_split = [
@@ -295,9 +320,12 @@ def split_video_if_needed(work_path, output_dir=None, segment_time_sec=None):
     ]
 
     try:
-        subprocess.run(cmd_split, capture_output=True, text=True, check=True)
+        _run(cmd_split, check=True)
     except subprocess.CalledProcessError as e:
         logger.error(f"FFmpeg Splitting fehlgeschlagen: {e.stderr}")
+        # Halbfertige Teile nicht liegen lassen, v.a. wenn die Platte voll war
+        with contextlib.suppress(RuntimeError):
+            _remove_segments(output_dir, base_name, ext)
         raise
 
     # Generierte Segmente einsammeln
