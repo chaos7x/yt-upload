@@ -284,6 +284,7 @@ def add_video_to_playlist(video_id, playlist_name, access_token, privacy=config.
         auth_retry_used = False
 
         # Durchsuche bestehende Playlists des Nutzers
+        list_attempt = 1
         while True:
             list_url = "https://www.googleapis.com/youtube/v3/playlists?part=snippet&mine=true&maxResults=50"
             if next_page:
@@ -297,7 +298,13 @@ def add_video_to_playlist(video_id, playlist_name, access_token, privacy=config.
                 if _refresh_token_if_possible():
                     continue
                 logger.warning(f"Konnte Playlists nicht abrufen ({res.status_code}): {res.text}")
-                break
+                return False
+
+            if res.status_code in (429, 500, 502, 503, 504) and list_attempt < 3:
+                logger.warning(f"YouTube API meldet {res.status_code} beim Playlist-Abruf. Retry {list_attempt}/3...")
+                time.sleep(3 * list_attempt)
+                list_attempt += 1
+                continue
 
             if res.status_code == 200:
                 data = res.json()
@@ -315,8 +322,12 @@ def add_video_to_playlist(video_id, playlist_name, access_token, privacy=config.
                 # reason mitloggen statt blind mit neuem Token zu retryen.
                 reason, message = _parse_api_error(res.text)
                 detail = f"{reason}: {message}" if reason else res.text
-                logger.warning(f"Konnte Playlists nicht abrufen ({res.status_code}): {detail}")
-                break
+                logger.warning(
+                    f"Konnte Playlists nicht abrufen ({res.status_code}): {detail}. "
+                    f"Video {video_id} wurde '{playlist_name}' nicht zugeordnet."
+                )
+                # Nicht neu anlegen: die Playlist existiert vermutlich schon
+                return False
 
         # Falls Playlist nicht existiert, erstelle sie neu
         if not playlist_id:
