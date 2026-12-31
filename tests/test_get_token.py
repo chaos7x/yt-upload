@@ -289,3 +289,15 @@ class TestAwaitRedirectViaLocalServer:
 
             with pytest.raises(RuntimeError, match="lokalen OAuth-Callback-Server"):
                 get_token_module._await_redirect_via_local_server(f"http://localhost:{port}/")
+
+
+def test_existing_credentials_file_gets_mode_600(get_token_module, tmp_path, monkeypatch):
+    target = tmp_path / "cred.json"
+    target.write_text("{}")
+    target.chmod(0o644)
+    monkeypatch.setattr(get_token_module, "OUTPUT_CREDENTIALS_FILE", str(target))
+    monkeypatch.setattr(get_token_module, "load_client_secrets", lambda: ("id", "secret", "auth", "token"))
+    monkeypatch.setattr(get_token_module, "get_authorization_code", lambda *_a: {"refresh_token": "r"})
+    monkeypatch.setattr(get_token_module, "_chown_to_service_user", lambda *_a: None)
+    get_token_module.main()
+    assert target.stat().st_mode & 0o777 == 0o600

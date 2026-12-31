@@ -259,6 +259,8 @@ def main():
         # im Klartext.
         fd = os.open(OUTPUT_CREDENTIALS_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
+            # Der Modus oben gilt nur beim Anlegen, nicht für eine vorhandene Datei
+            os.fchmod(f.fileno(), 0o600)
             json.dump(legacy_credentials, f, indent=2)
 
         _chown_to_service_user(OUTPUT_CREDENTIALS_FILE, "yt-upload")
