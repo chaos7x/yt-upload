@@ -92,3 +92,31 @@ class TestSplitFailure:
         pipeline.process_single_file(str(env.in_dir / "video.mkv"))
         assert len(env.uploads) == 1
         assert _names(env.done_dir) == ["video.mkv"]
+
+
+class TestGeneratedThumbnail:
+    @pytest.fixture
+    def thumb(self, env, fileutils, monkeypatch):
+        monkeypatch.setattr(fileutils.tempfile, "tempdir", str(env.tmp_dir))
+        path = env.tmp_dir / "yt_thumb_1_1.jpg"
+        path.write_bytes(b"jpg")
+        env.meta["thumb_path"] = str(path)
+        return path
+
+    def test_every_part_gets_the_thumbnail(self, pipeline, youtube_api, env, thumb, monkeypatch):
+        env.split = _two_parts
+        ids, thumbs = iter(["a", "b"]), []
+        monkeypatch.setattr(youtube_api, "get_access_token", lambda *_a: "tok")
+        monkeypatch.setattr(youtube_api, "_init_upload_session", lambda *_a: "url")
+        monkeypatch.setattr(youtube_api, "_upload_chunks", lambda *_a: next(ids))
+        monkeypatch.setattr(youtube_api, "add_video_to_playlist", lambda *_a, **_k: True)
+        monkeypatch.setattr(youtube_api, "_set_thumbnail", lambda _s, vid, *_a: thumbs.append(vid))
+        monkeypatch.setattr(pipeline, "upload_single_video", youtube_api.upload_single_video)
+        pipeline.process_single_file(str(_video(env.in_dir)))
+        assert thumbs == ["a", "b"]
+        assert not thumb.exists()
+
+    def test_thumbnail_is_removed_after_failed_upload(self, pipeline, env, thumb):
+        env.fail_on = 0
+        pipeline.process_single_file(str(_video(env.in_dir)))
+        assert not thumb.exists()

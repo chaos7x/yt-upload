@@ -9,6 +9,7 @@ import tempfile
 
 from yt_upload import config
 from yt_upload.fileutils import (
+    cleanup_generated_thumbnail,
     cleanup_work_files,
     clear_segment_progress,
     is_file_settled,
@@ -180,6 +181,7 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
     # Ab hier liegt die Datei (manage_files=True) in WORK_DIR, wo sie niemand
     # erneut aufgreift: auch ein Fehler außerhalb des Uploads (z.B. beim
     # Splitting) darf deshalb nicht nach oben durchschlagen.
+    meta = {}
     try:
         meta = extract_metadata_and_thumb(work_path)
         _upload_work_file(file_path, work_path, filename, args, manage_files, meta, split_output_dir)
@@ -188,6 +190,7 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
         if manage_files:
             _move_failed_work_file(work_path, filename)
     finally:
+        cleanup_generated_thumbnail(meta.get("thumb_path"))
         if split_temp_dir:
             shutil.rmtree(split_temp_dir, ignore_errors=True)
 

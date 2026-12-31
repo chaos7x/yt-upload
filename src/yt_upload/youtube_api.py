@@ -14,7 +14,6 @@ import webbrowser
 import requests
 
 from yt_upload import config
-from yt_upload.fileutils import cleanup_generated_thumbnail
 from yt_upload.healthcheck import write_heartbeat
 from yt_upload.text_utils import (
     get_valid_category_id,
@@ -779,27 +778,26 @@ def upload_single_video(
     except (OSError, ValueError, KeyError, RuntimeError, requests.exceptions.RequestException) as refresh_err:
         logger.warning(f"Token-Refresh vor Post-Upload-Schritten fehlgeschlagen, verwende bestehenden Token: {refresh_err}")
 
-    try:
-        if video_id:
-            if thumb_path and os.path.exists(thumb_path):
-                _set_thumbnail(session, video_id, thumb_path, access_token, cred_file, client_secrets_file)
+    # Das generierte Thumbnail räumt pipeline.py am Ende auf: bei gesplitteten
+    # Videos brauchen es auch die folgenden Teile noch.
+    if video_id:
+        if thumb_path and os.path.exists(thumb_path):
+            _set_thumbnail(session, video_id, thumb_path, access_token, cred_file, client_secrets_file)
 
-            if playlist_name:
-                add_video_to_playlist(
-                    video_id, playlist_name, access_token, privacy,
-                    cred_file=cred_file, client_secrets_file=client_secrets_file
-                )
+        if playlist_name:
+            add_video_to_playlist(
+                video_id, playlist_name, access_token, privacy,
+                cred_file=cred_file, client_secrets_file=client_secrets_file
+            )
 
-            if open_link:
-                v_url = f"https://www.youtube.com/watch?v={video_id}"
-                logger.info(f"Öffne Browser-Link: {v_url}")
-                # Auf einem Headless-Server ohne Browser wirft dies webbrowser.Error, was
-                # den bereits erfolgreichen Upload sonst fälschlich als Fehlschlag markieren würde.
-                try:
-                    webbrowser.open(v_url)
-                except (webbrowser.Error, OSError) as e:
-                    logger.warning(f"Konnte Browser nicht öffnen ({e}): {v_url}")
-    finally:
-        cleanup_generated_thumbnail(thumb_path)
+        if open_link:
+            v_url = f"https://www.youtube.com/watch?v={video_id}"
+            logger.info(f"Öffne Browser-Link: {v_url}")
+            # Auf einem Headless-Server ohne Browser wirft dies webbrowser.Error, was
+            # den bereits erfolgreichen Upload sonst fälschlich als Fehlschlag markieren würde.
+            try:
+                webbrowser.open(v_url)
+            except (webbrowser.Error, OSError) as e:
+                logger.warning(f"Konnte Browser nicht öffnen ({e}): {v_url}")
 
     return video_id
