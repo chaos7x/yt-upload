@@ -120,3 +120,8 @@ class TestGeneratedThumbnail:
         env.fail_on = 0
         pipeline.process_single_file(str(_video(env.in_dir)))
         assert not thumb.exists()
+
+
+def test_file_vanishing_during_check_does_not_raise(pipeline, env):
+    pipeline.process_single_file(str(env.in_dir / "weg.mkv"))
+    assert _names(env.corrupt_dir) == []

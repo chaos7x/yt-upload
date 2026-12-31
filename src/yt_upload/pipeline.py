@@ -153,6 +153,10 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
     # Vorab-Prüfung auf Integrität der Quelldatei
     before = _size_and_mtime(file_path)
     if not is_file_ready_and_valid(file_path):
+        if not os.path.exists(file_path):
+            # Während der Prüfung verschoben/gelöscht: nichts mehr zu tun
+            logger.warning(f"Datei ist inzwischen verschwunden, übersprungen: {filename}")
+            return
         if manage_files and _size_and_mtime(file_path) != before:
             # Während der Prüfung wieder gewachsen: kein Defekt, nur noch nicht fertig
             _log_not_settled(file_path, filename)
