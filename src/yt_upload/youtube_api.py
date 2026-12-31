@@ -116,7 +116,7 @@ def get_access_token(cred_file=None, client_secrets_file=None):
                 f"(invalid_grant) - 'get-token' erneut ausführen, um die Datei neu zu erzeugen."
             )
 
-        raise RuntimeError(f"Fehler beim Erneuern des Access Tokens: {res.text}")
+        raise TransientUploadError(f"Fehler beim Erneuern des Access Tokens: {res.text}")
 
     return res.json().get("access_token")
 
@@ -144,6 +144,26 @@ class QuotaExceededError(PermanentUploadError):
     """
 
 
+class AuthorizationError(PermanentUploadError):
+    """Zugangsdaten fehlen/sind unbrauchbar oder das Konto darf gerade nicht hochladen (401/403)."""
+
+
+class SessionExpiredError(PermanentUploadError):
+    """Google kennt die Upload-Session nicht mehr (404/410) - nur ein ganz neuer Upload hilft."""
+
+
+class TransientUploadError(RuntimeError):
+    """Netz-/Serverproblem, das auch nach allen Wiederholungen noch bestand."""
+
+
+# Fehler, die nichts mit der Videodatei zu tun haben: pipeline.py verschiebt
+# die Datei dann nach RETRY_DIR statt CORRUPT_DIR.
+RETRY_LATER_ERRORS = (
+    QuotaExceededError, RefreshTokenRevokedError, AuthorizationError, SessionExpiredError,
+    TransientUploadError, requests.exceptions.RequestException,
+)
+
+
 # reason-Werte, die ein Kontingent-/Limit-Problem statt eines Content-Problems anzeigen,
 # siehe https://developers.google.com/youtube/v3/docs/errors (videos.insert)
 _QUOTA_403_REASONS = {"quotaExceeded"}
@@ -156,6 +176,18 @@ _QUOTA_400_REASONS = {"uploadLimitExceeded", "dailyLimitExceeded"}
 # forbiddenPrivacySetting, ...) ist KEIN abgelaufener Token und löst sich durch
 # Refresh+Retry nicht auf, siehe https://developers.google.com/youtube/v3/docs/errors
 _RETRYABLE_403_REASONS = {"userRateLimitExceeded", "rateLimitExceeded"}
+
+
+# 403-Gründe, die an den Upload-Einstellungen liegen und nicht am Konto
+_SETTINGS_403_REASONS = {"forbiddenLicenseSetting", "forbiddenPrivacySetting"}
+
+
+def _error_class_for_403(reason):
+    if reason in _QUOTA_403_REASONS | _QUOTA_400_REASONS:
+        return QuotaExceededError
+    if reason in _RETRYABLE_403_REASONS:
+        return TransientUploadError
+    return PermanentUploadError if reason in _SETTINGS_403_REASONS else AuthorizationError
 
 
 def _parse_api_error(response_text):
@@ -249,7 +281,7 @@ def _probe_upload_offset(session, upload_url, access_token, file_size, timeout=6
                 pass
         return None, 0
 
-    raise RuntimeError(f"Status-Check fehlgeschlagen ({probe_res.status_code}): {probe_res.text[:500]}")
+    raise TransientUploadError(f"Status-Check fehlgeschlagen ({probe_res.status_code}): {probe_res.text[:500]}")
 
 
 def add_video_to_playlist(video_id, playlist_name, access_token, privacy=config.VIDEO_PRIVACY,
@@ -499,7 +531,7 @@ def _init_upload_session(session, metadata_body, file_size, access_token, cred_f
             if init_attempt < init_max_retries:
                 time.sleep(2 ** init_attempt)
                 continue
-            raise RuntimeError(f"Session-Init nach {init_max_retries} Versuchen fehlgeschlagen: {e}") from e
+            raise TransientUploadError(f"Session-Init nach {init_max_retries} Versuchen fehlgeschlagen: {e}") from e
 
         if init_res.status_code == 200:
             upload_url = init_res.headers.get("Location")
@@ -525,8 +557,7 @@ def _init_upload_session(session, metadata_body, file_size, access_token, cred_f
                 )
                 time.sleep(2 ** init_attempt)
                 continue
-            error_cls = QuotaExceededError if reason in _QUOTA_403_REASONS else PermanentUploadError
-            raise error_cls(
+            raise _error_class_for_403(reason)(
                 f"Nicht behebbarer 403-Fehler bei Session-Init ({reason or 'unbekannt'}): {message or init_res.text[:500]}"
             )
 
@@ -541,7 +572,15 @@ def _init_upload_session(session, metadata_body, file_size, access_token, cred_f
 
         reason, message = _parse_api_error(init_res.text)
         detail = f"{reason}: {message}" if reason else init_res.text[:500]
-        raise RuntimeError(f"Session-Init fehlgeschlagen ({init_res.status_code}): {detail}")
+        if init_res.status_code == 401:
+            error_cls = AuthorizationError
+        elif reason in _QUOTA_400_REASONS:
+            error_cls = QuotaExceededError
+        elif 400 <= init_res.status_code < 500 and init_res.status_code != 429:
+            error_cls = PermanentUploadError
+        else:
+            error_cls = TransientUploadError
+        raise error_cls(f"Session-Init fehlgeschlagen ({init_res.status_code}): {detail}")
 
 
 def _evaluate_chunk_response(put_res, session, upload_url, access_token, file_size,
@@ -584,8 +623,7 @@ def _evaluate_chunk_response(put_res, session, upload_url, access_token, file_si
         reason, message = _parse_api_error(put_res.text)
         if reason in _RETRYABLE_403_REASONS:
             raise RuntimeError(f"Rate-Limit ({reason}), versuche erneut...")
-        error_cls = QuotaExceededError if reason in _QUOTA_403_REASONS else PermanentUploadError
-        raise error_cls(
+        raise _error_class_for_403(reason)(
             f"Nicht behebbarer 403-Fehler ({reason or 'unbekannt'}): {message or put_res.text[:500]}"
         )
 
@@ -620,7 +658,10 @@ def _evaluate_chunk_response(put_res, session, upload_url, access_token, file_si
     if 400 <= put_res.status_code < 500 and put_res.status_code not in (401, 403, 408, 429):
         reason, message = _parse_api_error(put_res.text)
         detail = f"{reason}: {message}" if reason else put_res.text[:500]
-        error_cls = QuotaExceededError if reason in _QUOTA_400_REASONS else PermanentUploadError
+        if put_res.status_code in (404, 410):
+            error_cls = SessionExpiredError
+        else:
+            error_cls = QuotaExceededError if reason in _QUOTA_400_REASONS else PermanentUploadError
         raise error_cls(f"Nicht behebbarer Fehler ({put_res.status_code}): {detail}")
     raise RuntimeError(f"Transienter Fehler ({put_res.status_code}), versuche erneut...")
 
@@ -670,14 +711,14 @@ def _upload_chunks(session, upload_url, file_path, file_size, chunksize, access_
                     logger.warning(f"Fehler bei Chunk-Upload (Versuch {attempt}/{max_retries}): {e}")
                     time.sleep(2 ** attempt)
             else:
-                raise RuntimeError("Max Retries beim Upload überschritten.")
+                raise TransientUploadError("Max Retries beim Upload überschritten.")
 
             # Kommt der Serverstand trotz angenommener Chunks nicht voran, nicht
             # endlos dasselbe senden
             if video_id is None and uploaded_bytes <= chunk_start:
                 setbacks += 1
                 if setbacks >= max_retries:
-                    raise RuntimeError(f"Upload kommt nicht voran (Serverstand {uploaded_bytes} von {file_size} Bytes).")
+                    raise TransientUploadError(f"Upload kommt nicht voran (Serverstand {uploaded_bytes} von {file_size} Bytes).")
                 time.sleep(2 ** setbacks)
             elif uploaded_bytes > best_offset:
                 best_offset = uploaded_bytes
@@ -695,7 +736,7 @@ def _upload_chunks(session, upload_url, file_path, file_size, chunksize, access_
         # nicht als gelungen (das Original wanderte sonst nach DONE_DIR).
         video_id, _ = _probe_upload_offset(session, upload_url, access_token, file_size)
         if not video_id:
-            raise RuntimeError("Server hat alle Daten angenommen, aber keine Video-ID geliefert.")
+            raise TransientUploadError("Server hat alle Daten angenommen, aber keine Video-ID geliefert.")
         logger.info(f"Upload laut Status-Check abgeschlossen. Video-ID: {video_id}")
 
     return video_id
@@ -777,7 +818,12 @@ def upload_single_video(
     logger.info(f"Lade hoch via native HTTP REST API ({privacy}): {os.path.basename(file_path)}")
 
     file_size = os.path.getsize(file_path)
-    access_token = get_access_token(cred_file, client_secrets_file)
+    try:
+        access_token = get_access_token(cred_file, client_secrets_file)
+    except requests.exceptions.RequestException:
+        raise
+    except (OSError, ValueError) as e:
+        raise AuthorizationError(f"Zugangsdaten nicht nutzbar: {e}") from e
 
     session = requests.Session()
 
