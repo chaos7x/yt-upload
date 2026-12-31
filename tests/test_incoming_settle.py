@@ -195,3 +195,14 @@ def test_future_mtime_does_not_block_forever(fileutils, config, tmp_path, monkey
     os.utime(video, (future, future))
     monkeypatch.setattr(fileutils.time, "time", lambda: real_time() + 120)
     assert fileutils.is_file_settled(str(video), 60)
+
+
+def test_clock_set_back_does_not_block_forever(fileutils, config, tmp_path, monkeypatch):
+    """Uhr nach dem Kopieren um einen Tag zurückgestellt: mtime und ctime liegen dann in der Zukunft."""
+    video = tmp_path / "v.mkv"
+    video.write_bytes(b"x")
+    real_time = fileutils.time.time
+    monkeypatch.setattr(fileutils.time, "time", lambda: real_time() - 86400)
+    assert fileutils.is_file_settled(str(video), 60)
+    monkeypatch.setattr(fileutils.time, "time", lambda: real_time() - 10)
+    assert not fileutils.is_file_settled(str(video), 60)

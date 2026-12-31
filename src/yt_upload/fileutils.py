@@ -40,7 +40,9 @@ def seconds_since_last_change(file_path):
     # Hinweis auf einen laufenden Schreibvorgang - die Datei gälte sonst bis
     # dahin als "wird noch geschrieben" und bliebe liegen.
     mtime = st.st_mtime if st.st_mtime <= now else st.st_ctime
-    return now - max(mtime, st.st_ctime)
+    # abs(): liegt auch die ctime in der Zukunft, wurde die Uhr zurückgestellt.
+    # Geschrieben wird dann nicht mehr, das würde sie auf jetzt setzen.
+    return abs(now - max(mtime, st.st_ctime))
 
 
 def is_file_settled(file_path, settle_sec=None):
