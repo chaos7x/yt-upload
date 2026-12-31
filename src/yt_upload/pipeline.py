@@ -1,7 +1,6 @@
 """Orchestrierung: process_single_file() steuert eine einzelne Datei durch
 Validierung, Metadaten-Extraktion, Splitting, Upload und Aufräumen."""
 
-import contextlib
 import datetime
 import logging
 import os
@@ -178,8 +177,34 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
         split_temp_dir = tempfile.mkdtemp(prefix="yt-upload-split-")
         split_output_dir = split_temp_dir
 
-    meta = extract_metadata_and_thumb(work_path)
+    # Ab hier liegt die Datei (manage_files=True) in WORK_DIR, wo sie niemand
+    # erneut aufgreift: auch ein Fehler außerhalb des Uploads (z.B. beim
+    # Splitting) darf deshalb nicht nach oben durchschlagen.
+    try:
+        meta = extract_metadata_and_thumb(work_path)
+        _upload_work_file(file_path, work_path, filename, args, manage_files, meta, split_output_dir)
+    except Exception as e:  # noqa: BLE001 - siehe oben, der Dämon soll mit der nächsten Datei weitermachen
+        logger.error(f"Verarbeitung von {filename} fehlgeschlagen: {e}")
+        if manage_files:
+            _move_failed_work_file(work_path, filename)
+    finally:
+        if split_temp_dir:
+            shutil.rmtree(split_temp_dir, ignore_errors=True)
 
+
+def _move_failed_work_file(work_path, filename):
+    """Räumt eine Datei nach einem Fehler außerhalb des Uploads aus WORK_DIR: mit Teilfortschritt nach RETRY, sonst nach CORRUPT."""
+    target_dir = config.RETRY_DIR if load_segment_progress(work_path) else config.CORRUPT_DIR
+    try:
+        target = resolve_target_path(target_dir, filename)
+        shutil.move(work_path, target)
+        logger.warning(f"Original verschoben nach: {target}")
+    except OSError as e:
+        logger.error(f"Konnte {filename} nicht aus WORK verschieben, Datei bleibt dort liegen: {e}")
+
+
+def _upload_work_file(file_path, work_path, filename, args, manage_files, meta, split_output_dir):
+    """Schritte 3-6 von process_single_file(): Metadaten zusammenführen, splitten, hochladen, wegräumen."""
     # Zusammenführen von Argumenten und Container-Metadaten
     # (Reihenfolge jeweils: CLI-Argument -> Container-Metadaten -> config-Default)
     raw_title = _arg(args, "title", meta["title"]) or os.path.splitext(filename)[0]
@@ -249,12 +274,6 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
     # Splitting-Prüfung ausführen
     segments = split_video_if_needed(work_path, output_dir=split_output_dir, segment_time_sec=segment_time)
     was_split = segments != [work_path]
-
-    if split_temp_dir and not was_split:
-        # Kein Splitting nötig gewesen - leeres Temp-Verzeichnis wieder entfernen.
-        with contextlib.suppress(OSError):
-            os.rmdir(split_temp_dir)
-        split_temp_dir = None
 
     # Fortschritt aus einem evtl. vorherigen fehlgeschlagenen Lauf laden (Segment-Dateiname -> Video-ID)
     progress = load_segment_progress(work_path)
@@ -327,9 +346,6 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
                     clear_segment_progress(work_path)
                 if was_split:
                     cleanup_work_files(segments, is_error=True)
-                if split_temp_dir:
-                    with contextlib.suppress(OSError):
-                        os.rmdir(split_temp_dir)
             elif progress:
                 # Mind. ein Segment wurde bereits erfolgreich hochgeladen: NICHT nach CORRUPT verschieben,
                 # sonst gehen Original + Fortschritt-Zuordnung verloren und bereits hochgeladene Segmente
@@ -365,9 +381,6 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
         logger.info(f"Verarbeitung erfolgreich. Datei bleibt unverändert liegen: {file_path}")
         if was_split:
             cleanup_work_files(segments)
-        if split_temp_dir:
-            with contextlib.suppress(OSError):
-                os.rmdir(split_temp_dir)
     else:
         # Bei Erfolg ins DONE-Verzeichnis verschieben
         target_done = resolve_target_path(config.DONE_DIR, filename)

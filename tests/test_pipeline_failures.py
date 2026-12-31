@@ -1,0 +1,94 @@
+"""
+Tests für Fehlerfälle in process_single_file(), bei denen früher Dateien
+liegen blieben, doppelt oder gar nicht hochgeladen wurden.
+"""
+
+import json
+import os
+from argparse import Namespace
+from types import SimpleNamespace
+
+import pytest
+
+META = {
+    "title": "Titel", "description": "Text", "purl": None, "genre": None, "date": None,
+    "recording_start": None, "artist": None, "thumb_path": None, "duration": 100,
+}
+
+
+@pytest.fixture
+def env(pipeline, config, monkeypatch, tmp_path):
+    """Pipeline-Verzeichnisse plus Attrappen; uploads sammelt die upload_single_video()-Aufrufe."""
+    dirs = {}
+    for name in ("in", "work", "done", "corrupt", "retry", "tmp"):
+        dirs[name] = tmp_path / name
+        dirs[name].mkdir()
+        if name != "tmp":
+            monkeypatch.setattr(config, f"{name.upper()}_DIR", str(dirs[name]))
+    monkeypatch.setattr(pipeline.tempfile, "tempdir", str(dirs["tmp"]))
+    e = SimpleNamespace(uploads=[], meta=dict(META), fail_on=None, split=None, **{f"{k}_dir": v for k, v in dirs.items()})
+
+    def upload(**k):
+        if e.fail_on is not None and len(e.uploads) == e.fail_on:
+            e.fail_on = None
+            raise RuntimeError("simulierter Fehler")
+        e.uploads.append(k)
+        return f"id{len(e.uploads)}"
+
+    def split(work_path, output_dir=None, segment_time_sec=None):
+        return e.split(work_path, output_dir) if e.split else [work_path]
+
+    monkeypatch.setattr(pipeline, "is_file_ready_and_valid", lambda p, *_a, **_k: os.path.exists(p))
+    monkeypatch.setattr(pipeline, "extract_metadata_and_thumb", lambda *_a, **_k: dict(e.meta))
+    monkeypatch.setattr(pipeline, "split_video_if_needed", split)
+    monkeypatch.setattr(pipeline, "upload_single_video", upload)
+    return e
+
+
+def _names(directory):
+    return sorted(p.name for p in directory.iterdir())
+
+
+def _two_parts(work_path, output_dir):
+    stem, ext = os.path.splitext(os.path.basename(work_path))
+    parts = [os.path.join(output_dir or os.path.dirname(work_path), f"{stem}_part{i:02d}{ext}") for i in range(2)]
+    for p in parts:
+        with open(p, "wb") as f:
+            f.write(b"part")
+    return parts
+
+
+def _video(directory, name="video.mkv", content=b"inhalt"):
+    path = directory / name
+    path.write_bytes(content)
+    return path
+
+
+class TestSplitFailure:
+    def _boom(self, work_path, output_dir):
+        _two_parts(work_path, output_dir)
+        raise RuntimeError("ffmpeg kaputt")
+
+    def test_split_error_moves_file_to_corrupt_and_does_not_raise(self, pipeline, env):
+        env.split = self._boom
+        pipeline.process_single_file(str(_video(env.in_dir)))
+        assert _names(env.corrupt_dir) == ["video.mkv"]
+        assert "video.mkv" not in _names(env.work_dir)
+
+    def test_split_error_in_manual_mode_removes_temp_segments(self, pipeline, env):
+        env.split = self._boom
+        video = _video(env.in_dir)
+        pipeline.process_single_file(str(video), manage_files=False)
+        assert video.exists()
+        assert _names(env.tmp_dir) == []
+
+    def test_failed_move_to_done_goes_to_retry(self, pipeline, env, config, monkeypatch):
+        """Schon hochgeladen, aber DONE_DIR nicht beschreibbar: nicht abstürzen, Fortschritt behalten."""
+        monkeypatch.setattr(config, "DONE_DIR", str(env.tmp_dir / "fehlt" / "done"))
+        pipeline.process_single_file(str(_video(env.in_dir)))
+        assert _names(env.retry_dir) == ["video.mkv"]
+        monkeypatch.setattr(config, "DONE_DIR", str(env.done_dir))
+        os.rename(env.retry_dir / "video.mkv", env.in_dir / "video.mkv")
+        pipeline.process_single_file(str(env.in_dir / "video.mkv"))
+        assert len(env.uploads) == 1
+        assert _names(env.done_dir) == ["video.mkv"]
