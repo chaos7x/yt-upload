@@ -22,7 +22,8 @@ def is_syslog_daemon_running():
         if not pid.isdigit():
             continue
         try:
-            with open(f"/proc/{pid}/comm") as f:
+            # errors="replace": der Kernel kürzt Namen auf 15 Bytes, auch mitten im Umlaut
+            with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
                 name = f.read().strip()
             if name in ("rsyslogd", "syslog-ng", "syslogd"):
                 return True
