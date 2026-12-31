@@ -37,3 +37,15 @@ def test_latin1_tag_does_not_raise(media, tmp_path):
     assert meta["title"].startswith("K")
     assert meta["thumb_path"]
     assert len(media.split_video_if_needed(str(video), str(tmp_path), 1)) == 3
+
+
+def test_ffmpeg_does_not_consume_stdin(tmp_path):
+    video = _make(tmp_path / "v.mkv")
+    code = (
+        "import sys; from yt_upload import media; media.extract_metadata_and_thumb(sys.argv[1]);"
+        "print(sys.stdin.read(), end='')"
+    )
+    env = {**os.environ, "PYTHONPATH": SRC, "TMPDIR": str(tmp_path / "tmp")}
+    res = subprocess.run([sys.executable, "-c", code, str(video)], input="a.mkv\nb.mkv\n",
+                         capture_output=True, text=True, env=env, check=True)
+    assert res.stdout == "a.mkv\nb.mkv\n"

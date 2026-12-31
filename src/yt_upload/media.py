@@ -18,9 +18,11 @@ def _run(cmd, check):
     """
     Startet ffmpeg/ffprobe mit Textausgabe. errors="replace": ffmpeg gibt Tags
     und Dateinamen unverändert aus, ein Latin-1-Umlaut darin wäre sonst ein
-    UnicodeDecodeError.
+    UnicodeDecodeError. stdin=DEVNULL: ffmpeg liest sonst Tastendrücke von
+    stdin ("q" bricht z.B. das Splitting ab, ohne einen Fehler zu melden) und
+    verschluckt in `while read f; do yt-upload "$f"; done` die Dateiliste.
     """
-    return subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", check=check)
+    return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", check=check)
 
 
 def is_file_ready_and_valid(file_path, wait_interval=5, max_checks=180):
