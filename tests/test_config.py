@@ -1,5 +1,12 @@
 """Tests für load_configuration(), _resolve_log_level_name() und _resolve_credentials_file() (config.py)."""
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
 
 def _write_config(tmp_path, content):
     path = tmp_path / "upload.conf"
@@ -197,3 +204,26 @@ def _load(config, monkeypatch, tmp_path, text):
 def test_percent_sign_in_value(config, tmp_path, monkeypatch):
     _load(config, monkeypatch, tmp_path, "[settings]\ndefault_description = 100% Gameplay\n")
     assert config.DEFAULT_DESCRIPTION == "100% Gameplay"
+
+
+@pytest.mark.parametrize("line, name", [
+    ("allow_embedding = ja", "ALLOW_EMBEDDING"),
+    ("auto_thumb_min_sec = 15s", "AUTO_THUMB_MIN_SEC"),
+    ("enable_dynamic_playlists = vielleicht", "DYNAMIC_PLAYLISTS"),
+    ("add_start_time_to_description = nö", "ADD_START_TIME_TO_DESCRIPTION"),
+    ("done_retention_days = sieben", "DONE_RETENTION_DAYS"),
+    ("incoming_settle_seconds = 1m", "INCOMING_SETTLE_SEC"),
+])
+def test_typo_keeps_current_value_with_warning(config, tmp_path, monkeypatch, caplog, line, name):
+    before = getattr(config, name)
+    _load(config, monkeypatch, tmp_path, f"[settings]\n{line}\nplaylist_name = Liste\n")
+    assert getattr(config, name) == before
+    assert config.PLAYLIST_NAME == "Liste"
+    assert line.split(" ", maxsplit=1)[0] in caplog.text
+
+
+def test_invalid_health_stale_seconds_does_not_prevent_start():
+    env = {**os.environ, "HEALTH_STALE_SECONDS": "5m", "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    code = "from yt_upload import config; print(config.HEALTH_STALE_SECONDS)"
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=False)
+    assert res.stdout.strip() == "300", res.stderr

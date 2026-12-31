@@ -180,7 +180,11 @@ HEALTH_FILE = os.environ.get('HEALTH_FILE', os.path.join(_default_health_dir(), 
 # Wie alt die Heartbeat-Datei maximal sein darf, bevor --healthcheck als
 # "unhealthy" (Exit-Code 1) gilt. Grosszügig bemessen, da ein einzelner
 # Upload-Chunk bei langsamer Verbindung durchaus mehrere Minuten dauern kann.
-HEALTH_STALE_SECONDS = int(os.environ.get('HEALTH_STALE_SECONDS', '300'))
+try:
+    HEALTH_STALE_SECONDS = int(os.environ.get('HEALTH_STALE_SECONDS', '300'))
+except ValueError:
+    logger.warning(f"Ungültiger Wert für HEALTH_STALE_SECONDS ({os.environ['HEALTH_STALE_SECONDS']!r}), nutze 300.")
+    HEALTH_STALE_SECONDS = 300
 
 DEFAULT_DESCRIPTION = "Automatischer Upload via Script."
 DEFAULT_TAGS = "Upload, Video"
@@ -260,6 +264,15 @@ def _add_artist_split(target, artist, value, source):
             "längere Teile lehnt YouTube ab."
         )
     target[artist] = seconds
+
+
+def _get_checked(getter, option, current):
+    """Liest einen Bool-/Int-Wert aus [settings]; bei Tippfehlern bleibt current mit Warnung erhalten."""
+    try:
+        return getter('settings', option, fallback=current)
+    except ValueError as e:
+        logger.warning(f"Ungültiger Wert für {option}, behalte {current}: {e}")
+        return current
 
 
 # ==============================================================================
@@ -400,27 +413,17 @@ def load_configuration(log_changes=False):
             default_category = config.get('settings', 'default_category', fallback=default_category)
             video_privacy = config.get('settings', 'privacy_status', fallback=video_privacy)
             video_language = config.get('settings', 'default_language', fallback=video_language)
-            allow_embedding = config.getboolean('settings', 'allow_embedding', fallback=allow_embedding)
+            allow_embedding = _get_checked(config.getboolean, 'allow_embedding', allow_embedding)
             playlist_name = config.get('settings', 'playlist_name', fallback=playlist_name)
-            auto_generate_thumbnail = config.getboolean('settings', 'auto_generate_thumbnail', fallback=auto_generate_thumbnail)
-            auto_thumb_min_sec = config.getint('settings', 'auto_thumb_min_sec', fallback=auto_thumb_min_sec)
-            auto_thumb_max_sec = config.getint('settings', 'auto_thumb_max_sec', fallback=auto_thumb_max_sec)
-            allow_overwrite = config.getboolean('settings', 'allow_overwrite', fallback=allow_overwrite)
-            enable_description_censor = config.getboolean('settings', 'enable_description_censor', fallback=enable_description_censor)
-            dynamic_playlists = config.getboolean('settings', 'enable_dynamic_playlists', fallback=dynamic_playlists)
-            add_start_time_to_description = config.getboolean(
-                'settings', 'add_start_time_to_description', fallback=add_start_time_to_description
-            )
-            try:
-                done_retention_days = config.getint('settings', 'done_retention_days', fallback=done_retention_days)
-            except ValueError as e:
-                logger.warning(f"Ungültiger Wert für done_retention_days, behalte {done_retention_days}: {e}")
-            try:
-                incoming_settle_sec = config.getint(
-                    'settings', 'incoming_settle_seconds', fallback=incoming_settle_sec
-                )
-            except ValueError as e:
-                logger.warning(f"Ungültiger Wert für incoming_settle_seconds, behalte {incoming_settle_sec}: {e}")
+            auto_generate_thumbnail = _get_checked(config.getboolean, 'auto_generate_thumbnail', auto_generate_thumbnail)
+            auto_thumb_min_sec = _get_checked(config.getint, 'auto_thumb_min_sec', auto_thumb_min_sec)
+            auto_thumb_max_sec = _get_checked(config.getint, 'auto_thumb_max_sec', auto_thumb_max_sec)
+            allow_overwrite = _get_checked(config.getboolean, 'allow_overwrite', allow_overwrite)
+            enable_description_censor = _get_checked(config.getboolean, 'enable_description_censor', enable_description_censor)
+            dynamic_playlists = _get_checked(config.getboolean, 'enable_dynamic_playlists', dynamic_playlists)
+            add_start_time_to_description = _get_checked(config.getboolean, 'add_start_time_to_description', add_start_time_to_description)
+            done_retention_days = _get_checked(config.getint, 'done_retention_days', done_retention_days)
+            incoming_settle_sec = _get_checked(config.getint, 'incoming_settle_seconds', incoming_settle_sec)
             if config.has_option('settings', 'split_hours'):
                 segment_time_sec = _parse_split_hours(
                     config.get('settings', 'split_hours'), segment_time_sec, 'split_hours'
