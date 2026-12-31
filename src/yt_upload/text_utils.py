@@ -90,6 +90,25 @@ def normalize_recording_date(value):
     return value
 
 
+def usable_tag_date(value):
+    """
+    DATE-Tag, sofern er ein vollständiges Datum enthält, sonst None. Ein reines
+    Jahr ("2023", bei Musikvideos üblich) oder "00000000" lehnt die API als
+    invalidRecordingDetails ab - daran soll nicht der ganze Upload scheitern.
+    """
+    try:
+        normalized = normalize_recording_date(value)
+    except ValueError:
+        normalized = None
+    start = parse_start_time(normalized)
+    if start is None:
+        if value:
+            logger.info(f"DATE-Tag '{value}' ist kein vollständiges Datum und wird nicht als Aufnahmedatum verwendet.")
+        return None
+    # Reines Datum unverändert lassen, das wandelt normalize_recording_date() beim Upload um
+    return value if normalized != value.strip() else format_recording_datetime(start)
+
+
 def parse_start_time(value):
     """
     Wandelt den RECORDING_START-Tag (von tw-recorder, z.B. "2026-10-01T20:15:00Z")

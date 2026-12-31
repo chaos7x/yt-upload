@@ -33,6 +33,7 @@ from yt_upload.text_utils import (
     sanitize_text,
     segment_start_time,
     truncate_title,
+    usable_tag_date,
 )
 from yt_upload.youtube_api import RETRY_LATER_ERRORS, upload_single_video
 
@@ -244,7 +245,7 @@ def _upload_work_file(file_path, work_path, filename, args, manage_files, meta, 
     # Quellstream mitkopieren und wäre dann keine Aufnahme-Startzeit.
     start_time = parse_start_time(meta.get("recording_start"))
     rec_date_arg = _arg(args, "recording_date")
-    rec_date = rec_date_arg or meta["date"]
+    rec_date = rec_date_arg or usable_tag_date(meta["date"])
     thumb_path = _arg(args, "thumbnail", meta["thumb_path"])
 
     privacy = _arg(args, "privacy")
