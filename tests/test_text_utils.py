@@ -87,3 +87,12 @@ class TestGetValidCategoryId:
 
     def test_unknown_category_defaults_to_people_and_blogs(self, text_utils):
         assert text_utils.get_valid_category_id("Foobar") == "22"
+
+    def test_numeric_genre_that_is_no_category(self, text_utils):
+        # "2048" ist ein Spiel, tw-recorder schreibt dessen Namen in den genre-Tag
+        assert text_utils.get_valid_category_id("2048") == "22"
+
+    def test_categories_not_assignable_to_uploads_are_not_used(self, text_utils):
+        assert text_utils.get_valid_category_id("Horror") == "22"
+        assert text_utils.get_valid_category_id("Family Feud") == "22"
+        assert text_utils.get_valid_category_id("39") == "22"

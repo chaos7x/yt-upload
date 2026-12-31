@@ -22,12 +22,20 @@ def truncate_title(title: str, max_length: int = 100) -> str:
     return title[: max_length - 3].rstrip() + "..."
 
 
+# Kategorien mit "assignable": true (videoCategories.list). Die übrigen
+# (18, 21, 30-44: Horror, Drama, Family, ...) führt YouTube nur auf, ein Upload
+# damit scheitert mit invalidCategoryId.
+_ASSIGNABLE_CATEGORY_IDS = {"1", "2", "10", "15", "17", "19", "20", "22", "23", "24", "25", "26", "27", "28", "29"}
+
+
 def get_valid_category_id(category_input):
     """Mappt Kategorie-Namen auf die offiziellen numerischen YouTube-IDs."""
     if not category_input:
         return "22"
 
-    if str(category_input).isdigit():
+    # Nur vergebene IDs durchreichen: der genre-Tag von tw-recorder ist der
+    # Name des Spiels, und das kann auch "2048" heißen.
+    if str(category_input).isdigit() and str(category_input) in _ASSIGNABLE_CATEGORY_IDS:
         return str(category_input)
 
     cat_lower = str(category_input).lower()
@@ -66,7 +74,7 @@ def get_valid_category_id(category_input):
     }
 
     for key, val in mapping.items():
-        if key in cat_lower:
+        if key in cat_lower and val in _ASSIGNABLE_CATEGORY_IDS:
             return val
 
     return "22"
