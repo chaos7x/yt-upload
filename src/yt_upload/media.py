@@ -10,6 +10,7 @@ import tempfile
 import time
 
 from yt_upload import config
+from yt_upload.healthcheck import write_heartbeat
 from yt_upload.text_utils import sanitize_text, truncate_title
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,7 @@ def is_file_ready_and_valid(file_path, wait_interval=5, max_checks=180):
     last_size = -1
     # Prüfe iterativ, ob die Datei noch von einem externen Prozess geschrieben wird
     for check_num in range(max_checks):
+        write_heartbeat()  # die Prüfung kann bis zu 15 min dauern
         try:
             current_size = os.path.getsize(file_path)
         except OSError as e:

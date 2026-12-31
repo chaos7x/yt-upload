@@ -90,3 +90,12 @@ def test_failed_split_leaves_no_segments(media, monkeypatch, tmp_path):
     with pytest.raises(subprocess.CalledProcessError):
         media.split_video_if_needed(str(video), str(tmp_path), 1)
     assert not (tmp_path / "video_part00.mkv").exists()
+
+
+def test_heartbeat_while_waiting_for_file(media, monkeypatch, tmp_path):
+    beats = []
+    monkeypatch.setattr(media, "write_heartbeat", lambda: beats.append(1), raising=False)
+    video = tmp_path / "leer.mkv"
+    video.write_bytes(b"")
+    assert not media.is_file_ready_and_valid(str(video), wait_interval=0, max_checks=3)
+    assert len(beats) == 3
