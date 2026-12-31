@@ -182,13 +182,17 @@ def load_progress_segment_time(work_path):
 
 def save_segment_progress(work_path, progress, segment_time_sec=None):
     """Persistiert den aktuellen Fortschritt sofort nach jedem erfolgreichen Segment-Upload."""
-    progress_path = _progress_file_path(work_path)
     data = dict(progress)
     if segment_time_sec is not None:
         data[_SEGMENT_TIME_KEY] = int(segment_time_sec)
         size = _file_size(work_path)
         if size is not None:
             data[_FILE_SIZE_KEY] = size
+    _write_progress_file(work_path, data)
+
+
+def _write_progress_file(work_path, data):
+    progress_path = _progress_file_path(work_path)
     try:
         with open(progress_path, "w", encoding="utf-8") as f:
             json.dump(data, f)
@@ -204,6 +208,25 @@ def clear_segment_progress(work_path):
             os.unlink(progress_path)
     except OSError as e:
         logger.warning(f"Konnte Progress-Datei {progress_path} nicht löschen: {e}")
+
+
+def move_to_retry(work_path, filename):
+    """
+    Verschiebt ein Original aus WORK_DIR nach RETRY_DIR und gibt das Ziel zurück.
+    Bekommt es dort wegen einer Namenskollision (ALLOW_OVERWRITE=false) einen
+    anderen Namen, zieht der Fortschritt mit um - er wird beim nächsten Lauf
+    nur über den Dateinamen gefunden, die Segmentnamen sind davon abgeleitet.
+    """
+    data = _read_progress_file(work_path)
+    target = resolve_target_path(config.RETRY_DIR, filename)
+    shutil.move(work_path, target)
+    old_name, new_name = os.path.basename(work_path), os.path.basename(target)
+    if data and new_name != old_name:
+        old_stem, new_stem = os.path.splitext(old_name)[0], os.path.splitext(new_name)[0]
+        renamed = {(new_stem + k[len(old_stem):] if k.startswith(old_stem) else k): v for k, v in data.items()}
+        _write_progress_file(os.path.join(os.path.dirname(work_path), new_name), renamed)
+        clear_segment_progress(work_path)
+    return target
 
 
 def cleanup_work_files(work_paths, is_error=False):

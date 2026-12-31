@@ -169,3 +169,15 @@ class TestProgressIdentity:
         work = str(_video(tmp_path))
         fileutils.save_segment_progress(work, {"video.mkv": "id"}, 0)
         assert fileutils.load_progress_segment_time(work) == 0
+
+
+def test_progress_follows_renamed_file_in_retry(pipeline, env, config, monkeypatch):
+    monkeypatch.setattr(config, "ALLOW_OVERWRITE", False)
+    _video(env.retry_dir, content=b"schon da")
+    env.split = _two_parts
+    env.fail_on = 1
+    pipeline.process_single_file(str(_video(env.in_dir)))
+    assert _names(env.retry_dir) == ["video.mkv", "video_1.mkv"]
+    os.rename(env.retry_dir / "video_1.mkv", env.in_dir / "video_1.mkv")
+    pipeline.process_single_file(str(env.in_dir / "video_1.mkv"))
+    assert [os.path.basename(u["file_path"]) for u in env.uploads] == ["video_part00.mkv", "video_1_part01.mkv"]

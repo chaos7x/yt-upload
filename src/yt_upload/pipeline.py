@@ -15,6 +15,7 @@ from yt_upload.fileutils import (
     is_file_settled,
     load_progress_segment_time,
     load_segment_progress,
+    move_to_retry,
     resolve_target_path,
     save_segment_progress,
     seconds_since_last_change,
@@ -204,10 +205,12 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
 
 def _move_failed_work_file(work_path, filename):
     """Räumt eine Datei nach einem Fehler außerhalb des Uploads aus WORK_DIR: mit Teilfortschritt nach RETRY, sonst nach CORRUPT."""
-    target_dir = config.RETRY_DIR if load_segment_progress(work_path) else config.CORRUPT_DIR
     try:
-        target = resolve_target_path(target_dir, filename)
-        shutil.move(work_path, target)
+        if load_segment_progress(work_path):
+            target = move_to_retry(work_path, filename)
+        else:
+            target = resolve_target_path(config.CORRUPT_DIR, filename)
+            shutil.move(work_path, target)
         logger.warning(f"Original verschoben nach: {target}")
     except OSError as e:
         logger.error(f"Konnte {filename} nicht aus WORK verschieben, Datei bleibt dort liegen: {e}")
@@ -360,12 +363,11 @@ def _upload_work_file(file_path, work_path, filename, args, manage_files, meta, 
                 # Mind. ein Segment wurde bereits erfolgreich hochgeladen: NICHT nach CORRUPT verschieben,
                 # sonst gehen Original + Fortschritt-Zuordnung verloren und bereits hochgeladene Segmente
                 # würden bei einem erneuten Lauf ein zweites Mal hochgeladen.
-                target_retry = resolve_target_path(config.RETRY_DIR, filename)
+                target_retry = move_to_retry(work_path, filename)
                 logger.warning(
                     f"{len(progress)} von {len(segments)} Segment(en) bereits erfolgreich hochgeladen. "
-                    f"Verschiebe Original nach RETRY statt CORRUPT, Fortschritt bleibt erhalten: {target_retry}"
+                    f"Original nach RETRY statt CORRUPT verschoben, Fortschritt bleibt erhalten: {target_retry}"
                 )
-                shutil.move(work_path, target_retry)
                 # Nur die noch nicht hochgeladenen Segmente lokal aufräumen; bereits hochgeladene
                 # Segment-Dateien können ebenfalls entfernt werden, da das Video schon bei YouTube liegt.
                 cleanup_work_files(segments, is_error=True)
