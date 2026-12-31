@@ -66,3 +66,27 @@ def test_relative_name_ffmpeg_would_misread(pipeline, media, monkeypatch, tmp_pa
     monkeypatch.setattr(media.time, "sleep", lambda _s: None)
     monkeypatch.setattr(pipeline, "upload_single_video", lambda **_k: "id")
     assert pipeline.process_single_file(name, manage_files=False)
+
+
+def test_only_real_segments_are_removed(media, tmp_path):
+    other = _make(tmp_path / "video_party.mkv")
+    (tmp_path / "video_part07.mkv").write_bytes(b"alt")
+    media.split_video_if_needed(str(_make(tmp_path / "video.mkv")), str(tmp_path), 1)
+    assert other.exists()
+    assert not (tmp_path / "video_part07.mkv").exists()
+
+
+def test_failed_split_leaves_no_segments(media, monkeypatch, tmp_path):
+    video = _make(tmp_path / "video.mkv")
+    real_run = subprocess.run
+
+    def run(cmd, **k):
+        if cmd[0] == "ffmpeg":
+            (tmp_path / "video_part00.mkv").write_bytes(b"halb")
+            raise subprocess.CalledProcessError(228, cmd, stderr="No space left on device")
+        return real_run(cmd, **k)
+
+    monkeypatch.setattr(media.subprocess, "run", run)
+    with pytest.raises(subprocess.CalledProcessError):
+        media.split_video_if_needed(str(video), str(tmp_path), 1)
+    assert not (tmp_path / "video_part00.mkv").exists()

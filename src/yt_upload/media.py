@@ -4,6 +4,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -239,6 +240,18 @@ def extract_metadata_and_thumb(file_path):
     return metadata
 
 
+def _remove_segments(output_dir, base_name, ext):
+    """Löscht die Teile <base_name>_partNN<ext>, aber z.B. nicht <base_name>_party<ext>."""
+    pattern = re.compile(re.escape(base_name) + r"_part\d{2,}" + re.escape(ext))
+    for item in os.listdir(output_dir):
+        if pattern.fullmatch(item):
+            stale_segment = os.path.join(output_dir, item)
+            try:
+                os.remove(stale_segment)
+            except OSError as e:
+                raise RuntimeError(f"Altes Segment kann nicht gelöscht werden: {stale_segment}") from e
+
+
 def split_video_if_needed(work_path, output_dir=None, segment_time_sec=None):
     """
     Prüft, ob das Video die Split-Länge (segment_time_sec, Standard
@@ -294,13 +307,7 @@ def split_video_if_needed(work_path, output_dir=None, segment_time_sec=None):
     segment_pattern = os.path.join(output_dir, base_name).replace("%", "%%") + f"_part%02d{ext.replace('%', '%%')}"
 
     # Alte Segmente entfernen, falls noch vorhanden
-    for item in os.listdir(output_dir):
-        if item.startswith(f"{base_name}_part") and item.endswith(ext):
-            stale_segment = os.path.join(output_dir, item)
-            try:
-                os.remove(stale_segment)
-            except OSError as e:
-                raise RuntimeError(f"Altes Segment kann nicht gelöscht werden: {stale_segment}") from e
+    _remove_segments(output_dir, base_name, ext)
 
     # Segmentierung verlustfrei mit Stream-Copy ausführen
     cmd_split = [
@@ -314,6 +321,9 @@ def split_video_if_needed(work_path, output_dir=None, segment_time_sec=None):
         _run(cmd_split, check=True)
     except subprocess.CalledProcessError as e:
         logger.error(f"FFmpeg Splitting fehlgeschlagen: {e.stderr}")
+        # Halbfertige Teile nicht liegen lassen, v.a. wenn die Platte voll war
+        with contextlib.suppress(RuntimeError):
+            _remove_segments(output_dir, base_name, ext)
         raise
 
     # Generierte Segmente einsammeln
