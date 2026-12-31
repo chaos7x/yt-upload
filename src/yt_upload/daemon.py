@@ -164,6 +164,9 @@ def wait_for_input(target_dir=None, inotify_adapter=None):
     """
     global last_input_from_event
     last_input_from_event = False
+    # Ändert ein Hot-Reload während des Wartens IN_DIR, kehrt die Funktion mit
+    # None zurück, damit run_daemon() das neue Verzeichnis überwacht.
+    in_dir_at_start = config.IN_DIR
     config.load_configuration(log_changes=True)
 
     # Prüfe zuerst, ob bereits verarbeitbare Dateien im Ordner liegen
@@ -186,6 +189,8 @@ def wait_for_input(target_dir=None, inotify_adapter=None):
                 return None
             config.load_configuration(log_changes=True)
             write_heartbeat()
+            if in_dir_at_start != config.IN_DIR:
+                return None
             existing = find_existing_video(target_dir)
             if existing:
                 return existing
@@ -204,6 +209,8 @@ def wait_for_input(target_dir=None, inotify_adapter=None):
                     return None
 
                 run_periodic_tasks()
+                if in_dir_at_start != config.IN_DIR:
+                    return None
 
                 if event is None:
                     existing = find_existing_video(target_dir)

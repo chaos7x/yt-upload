@@ -154,3 +154,35 @@ class TestWaitForInputInotifyShutdown:
         result = daemon.wait_for_input(str(tmp_path), inotify_adapter=adapter)
 
         assert result is None
+
+
+class TestInDirChangedByHotReload:
+    @pytest.fixture(autouse=True)
+    def reload_changes_in_dir(self, daemon, config, monkeypatch, tmp_path):
+        monkeypatch.setattr(daemon, "_shutdown_requested", False)
+        monkeypatch.setattr(daemon, "_last_periodic_tasks_run", float("-inf"))
+        monkeypatch.setattr(daemon, "write_heartbeat", lambda: None)
+        config.IN_DIR = str(tmp_path)
+        loads = []
+
+        def load(**_k):
+            loads.append(1)
+            assert len(loads) < 5, "wartet weiter auf das alte Verzeichnis"
+            if len(loads) > 1:
+                config.IN_DIR = str(tmp_path / "neu")
+
+        monkeypatch.setattr(config, "load_configuration", load)
+        monkeypatch.setattr(daemon.time, "sleep", lambda _s: None)
+
+    def test_polling_returns_to_run_daemon(self, daemon, tmp_path):
+        assert daemon.wait_for_input(str(tmp_path)) is None
+
+    def test_inotify_returns_to_run_daemon(self, daemon, monkeypatch, tmp_path):
+        monkeypatch.setattr(daemon, "HAS_INOTIFY", True)
+
+        class Adapter:
+            def event_gen(self, **_k):
+                yield None
+                pytest.fail("wartet weiter auf das alte Verzeichnis")
+
+        assert daemon.wait_for_input(str(tmp_path), inotify_adapter=Adapter()) is None
