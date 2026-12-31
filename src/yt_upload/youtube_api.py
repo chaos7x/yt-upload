@@ -236,7 +236,7 @@ class _UploadProgressBar:
         bar = "#" * filled + "-" * (self.BAR_WIDTH - filled)
         remaining_bytes = max(self.total_bytes - uploaded_bytes, 0)
         eta_sec = int(remaining_bytes / speed) if speed > 0 else 0
-        eta = time.strftime("%H:%M:%S", time.gmtime(eta_sec))
+        eta = f"{eta_sec // 3600:02d}:{eta_sec // 60 % 60:02d}:{eta_sec % 60:02d}"
         sys.stderr.write(
             f"\r[{bar}] {pct * 100:5.1f}% "
             f"{speed / (1024 * 1024):6.2f} MB/s "
@@ -453,12 +453,16 @@ def _clean_tags(tags):
 
     final_tags = []
     current_length = 0
+    # Zählweise der API: Tags mit Leerzeichen gelten als in Anführungszeichen gesetzt
+    quoted_length = 0
     for tag in tags_list:
         sanitized_tag = sanitize_text(str(tag)).strip()
         if not sanitized_tag or len(sanitized_tag) > 100:
             continue
-        if current_length + len(sanitized_tag) + 1 <= 400:
+        quoted_cost = len(sanitized_tag) + 1 + (2 if " " in sanitized_tag else 0)
+        if current_length + len(sanitized_tag) + 1 <= 400 and quoted_length + quoted_cost <= 500:
             final_tags.append(sanitized_tag)
+            quoted_length += quoted_cost
             current_length += len(sanitized_tag) + 1
     return final_tags
 

@@ -456,3 +456,15 @@ class TestPlaylistListFailure:
         ok, posted = self._run(youtube_api, monkeypatch, [(503,), (200, page)])
         assert ok
         assert len(posted) == 1 and "playlistItems" in posted[0]
+
+
+def test_many_short_tags_with_spaces_stay_below_api_limit(youtube_api):
+    tags = youtube_api._clean_tags([f"{a} {b}" for a in "abcdefghij" for b in "abcdefghij"])
+    assert sum(len(t) + 2 for t in tags) + len(tags) - 1 <= 500
+
+
+def test_eta_longer_than_a_day(youtube_api, monkeypatch, capsys):
+    clock = iter([0.0, 3600.0])
+    monkeypatch.setattr(youtube_api.time, "monotonic", lambda: next(clock))
+    youtube_api._UploadProgressBar(31).update(1)
+    assert "ETA 30:00:00" in capsys.readouterr().err
