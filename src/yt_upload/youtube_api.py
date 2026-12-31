@@ -534,7 +534,7 @@ def _init_upload_session(session, metadata_body, file_size, access_token, cred_f
 
 
 def _evaluate_chunk_response(put_res, session, upload_url, access_token, file_size,
-                             chunk_len, uploaded_bytes, attempt, max_retries):
+                             attempt, max_retries):
     """
     Wertet die Antwort auf einen Chunk-PUT aus. Gibt (video_id, uploaded_bytes)
     zurück, wenn der Chunk angekommen ist (video_id ist nur bei abgeschlossenem
@@ -549,8 +549,9 @@ def _evaluate_chunk_response(put_res, session, upload_url, access_token, file_si
 
     # 308: Chunk empfangen, Upload noch unvollständig
     if put_res.status_code == 308:
+        # Ohne Range-Header hat der Server laut API-Doku noch nichts gespeichert
         range_hdr = put_res.headers.get("Range")
-        new_offset = uploaded_bytes + chunk_len
+        new_offset = 0
         if range_hdr and "-" in range_hdr:
             with contextlib.suppress(ValueError, IndexError):
                 new_offset = int(range_hdr.split("-")[1]) + 1
@@ -621,6 +622,8 @@ def _upload_chunks(session, upload_url, file_path, file_size, chunksize, access_
     max_retries = 5
     video_id = None
     uploaded_bytes = 0
+    best_offset = 0
+    setbacks = 0
     progress_bar = _UploadProgressBar(file_size) if sys.stderr.isatty() else None
 
     with open(file_path, "rb") as f:
@@ -628,8 +631,7 @@ def _upload_chunks(session, upload_url, file_path, file_size, chunksize, access_
             chunk_start = uploaded_bytes
             f.seek(chunk_start)
             chunk = f.read(chunksize)
-            chunk_len = len(chunk)
-            chunk_end = chunk_start + chunk_len - 1
+            chunk_end = chunk_start + len(chunk) - 1
 
             chunk_headers = {
                 "Authorization": f"Bearer {access_token}",
@@ -646,7 +648,7 @@ def _upload_chunks(session, upload_url, file_path, file_size, chunksize, access_
                         raise RuntimeError("Token erneuert, versuche Chunk erneut...")
                     video_id, uploaded_bytes = _evaluate_chunk_response(
                         put_res, session, upload_url, access_token, file_size,
-                        chunk_len, uploaded_bytes, attempt, max_retries
+                        attempt, max_retries
                     )
                     break
 
@@ -659,12 +661,31 @@ def _upload_chunks(session, upload_url, file_path, file_size, chunksize, access_
             else:
                 raise RuntimeError("Max Retries beim Upload überschritten.")
 
+            # Kommt der Serverstand trotz angenommener Chunks nicht voran, nicht
+            # endlos dasselbe senden
+            if video_id is None and uploaded_bytes <= chunk_start:
+                setbacks += 1
+                if setbacks >= max_retries:
+                    raise RuntimeError(f"Upload kommt nicht voran (Serverstand {uploaded_bytes} von {file_size} Bytes).")
+                time.sleep(2 ** setbacks)
+            elif uploaded_bytes > best_offset:
+                best_offset = uploaded_bytes
+                setbacks = 0
+
             write_heartbeat()
             if progress_bar:
                 if video_id:
                     progress_bar.finish()
                 else:
                     progress_bar.update(uploaded_bytes)
+
+    if video_id is None:
+        # Alle Bytes bestätigt, aber keine Video-ID: ohne sie gilt der Upload
+        # nicht als gelungen (das Original wanderte sonst nach DONE_DIR).
+        video_id, _ = _probe_upload_offset(session, upload_url, access_token, file_size)
+        if not video_id:
+            raise RuntimeError("Server hat alle Daten angenommen, aber keine Video-ID geliefert.")
+        logger.info(f"Upload laut Status-Check abgeschlossen. Video-ID: {video_id}")
 
     return video_id
 
