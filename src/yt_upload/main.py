@@ -6,7 +6,12 @@ import os
 import sys
 
 from yt_upload import __title__, __version__, config
-from yt_upload.daemon import acquire_instance_lock, find_existing_video, run_daemon
+from yt_upload.daemon import (
+    acquire_instance_lock,
+    find_existing_video,
+    recover_work_files,
+    run_daemon,
+)
 from yt_upload.fileutils import ensure_directories, purge_done, requeue_retries
 from yt_upload.healthcheck import run_healthcheck
 from yt_upload.logging_setup import setup_logging
@@ -230,8 +235,10 @@ def main():
     # daher problemlos parallel zu einem laufenden Dämon einen Einzel-Upload
     # fahren, ohne künstlich mit "Es läuft bereits eine andere Instanz"
     # abgewiesen zu werden.
-    if (args.auto or args.daemon) and not acquire_instance_lock():
-        sys.exit(1)
+    if args.auto or args.daemon:
+        if not acquire_instance_lock():
+            sys.exit(1)
+        recover_work_files()
 
     # Modus 1: Manueller Upload einer oder mehrerer angegebener Dateien
     if args.files:

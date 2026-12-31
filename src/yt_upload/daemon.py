@@ -5,6 +5,8 @@ Instanz-Lock und periodische Housekeeping-Aufgaben.
 
 import logging
 import os
+import re
+import shutil
 import signal
 import time
 
@@ -77,6 +79,51 @@ def find_existing_video(target_dir=None):
                 continue
             return path
     return None
+
+
+# Von split_video_if_needed() erzeugte Teile: <stem>_partNN<ext>
+_SEGMENT_NAME = re.compile(r"(?P<stem>.+)_part\d{2,}$", re.DOTALL)
+
+
+def recover_work_files():
+    """
+    Verschiebt Videos, die ein hart beendeter Lauf (Stromausfall, SIGKILL nach
+    dem Stop-Timeout) in WORK_DIR zurückgelassen hat, wieder nach IN_DIR. Nur
+    mit gehaltenem Instanz-Lock aufrufen: dann kann dort keine Datei gerade in
+    Arbeit sein. Der Segment-Fortschritt liegt weiter in WORK_DIR und wird über
+    den Dateinamen wiedergefunden, fertige Teile werden also übersprungen.
+
+    Segmentdateien (_partNN) werden nie einzeln hochgeladen: liegt das Original
+    daneben, erzeugt das erneute Splitting sie neu, sonst nur eine Warnung.
+    Gibt die Anzahl verschobener Dateien zurück.
+    """
+    try:
+        names = sorted(os.listdir(config.WORK_DIR))
+    except OSError:
+        return 0
+
+    moved = 0
+    for name in names:
+        path = os.path.join(config.WORK_DIR, name)
+        stem, ext = os.path.splitext(name)
+        if name.startswith(".") or not ext.lower().endswith(VIDEO_EXTENSIONS) or os.path.islink(path) or not os.path.isfile(path):
+            continue
+        segment = _SEGMENT_NAME.match(stem)
+        if segment:
+            if f"{segment['stem']}{ext}" not in names:
+                logger.warning(f"Segmentdatei ohne Original in WORK_DIR, bitte prüfen: {path}")
+            continue
+        target = os.path.join(config.IN_DIR, name)
+        if os.path.lexists(target):
+            logger.warning(f"Liegen gebliebene Datei {path} nicht zurückgeholt: Name in IN_DIR bereits vorhanden.")
+            continue
+        try:
+            shutil.move(path, target)
+            logger.info(f"🔁 Liegen gebliebene Datei aus WORK_DIR zurück nach IN_DIR verschoben: {name}")
+            moved += 1
+        except OSError as e:
+            logger.error(f"Konnte {path} nicht nach IN_DIR zurückverschieben: {e}")
+    return moved
 
 
 _last_periodic_tasks_run = 0.0
