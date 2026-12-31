@@ -275,6 +275,10 @@ def split_video_if_needed(work_path, output_dir=None, segment_time_sec=None):
     logger.info(f"Video überschreitet {segment_time_sec / 3600:g} Stunden. Starte FFmpeg-Splitting...")
     filename = os.path.basename(work_path)
     base_name, ext = os.path.splitext(filename)
+    # Platz für "_partNN": Dateisysteme erlauben 255 Bytes pro Name (Umlaute/Emojis zählen mehrfach)
+    max_base = 255 - len(os.fsencode(f"_part000{ext}"))
+    if len(os.fsencode(base_name)) > max_base:
+        base_name = os.fsencode(base_name)[:max_base].decode("utf-8", "ignore")
     segment_pattern = os.path.join(output_dir, f"{base_name}_part%02d{ext}")
 
     # Alte Segmente entfernen, falls noch vorhanden

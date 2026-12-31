@@ -201,3 +201,25 @@ class TestProgressFileRobustness:
         work = str(_video(tmp_path))
         (tmp_path / ".video.mkv.progress.json").write_bytes(b'{"a": "\xff"}')
         assert fileutils.load_segment_progress(work) == {}
+
+
+class TestLongFilenames:
+    NAME = "ü" * 124 + ".mkv"  # 252 Bytes, 255 sind erlaubt
+
+    def test_progress_is_saved(self, fileutils, tmp_path):
+        work = str(_video(tmp_path, self.NAME))
+        fileutils.save_segment_progress(work, {"a": "1"})
+        assert fileutils.load_segment_progress(work) == {"a": "1"}
+
+    def test_segment_names_fit_the_filesystem(self, media, monkeypatch, tmp_path):
+        def run(cmd, **_k):
+            if cmd[0] == "ffmpeg":
+                for i in range(2):
+                    with open(cmd[-1].replace("%02d", f"{i:02d}"), "wb") as f:
+                        f.write(b"x")
+            return SimpleNamespace(stdout="100\n", stderr="", returncode=0)
+
+        monkeypatch.setattr(media.subprocess, "run", run)
+        out = tmp_path / "out"
+        out.mkdir()
+        assert len(media.split_video_if_needed(str(tmp_path / self.NAME), str(out), 60)) == 2

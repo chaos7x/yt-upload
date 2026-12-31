@@ -9,6 +9,7 @@ pipeline<->youtube_api-Import wäre sonst zirkulär.
 """
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -127,7 +128,11 @@ def _progress_file_path(work_path):
     """Pfad der Sidecar-JSON-Datei, die bereits erfolgreich hochgeladene Segmente eines Jobs protokolliert."""
     directory = os.path.dirname(work_path)
     filename = os.path.basename(work_path)
-    return os.path.join(directory, f".{filename}.progress.json")
+    name = f".{filename}.progress.json"
+    # Dateisysteme erlauben 255 Bytes pro Name (Umlaute/Emojis zählen mehrfach)
+    if len(os.fsencode(f"{name}.tmp")) > 255:
+        name = f".{hashlib.sha256(os.fsencode(filename)).hexdigest()}.progress.json"
+    return os.path.join(directory, name)
 
 
 # Reservierter Schlüssel in der Progress-Datei: Split-Länge, mit der die
