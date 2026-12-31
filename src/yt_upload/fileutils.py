@@ -129,6 +129,18 @@ def _progress_file_path(work_path):
 # auch wenn split_hours inzwischen geändert wurde - sonst hätte z.B. _part01
 # einen anderen Inhalt als das bereits hochgeladene _part01.
 _SEGMENT_TIME_KEY = "__segment_time_sec__"
+# Größe des Originals: die Progress-Datei wird nur über den Dateinamen
+# gefunden, ein anderes Video mit gleichem Namen darf den Fortschritt des
+# ersten nicht übernehmen (seine Teile würden als "schon hochgeladen" übersprungen).
+_FILE_SIZE_KEY = "__file_size__"
+_META_KEYS = (_SEGMENT_TIME_KEY, _FILE_SIZE_KEY)
+
+
+def _file_size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return None
 
 
 def _read_progress_file(work_path):
@@ -138,7 +150,13 @@ def _read_progress_file(work_path):
     try:
         with open(progress_path, encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        size = _file_size(work_path)
+        if size is not None and data.get(_FILE_SIZE_KEY, size) != size:
+            logger.warning(f"Fortschritt in {progress_path} gehört zu einer anderen Datei gleichen Namens, wird ignoriert.")
+            return {}
+        return data
     except (OSError, json.JSONDecodeError) as e:
         logger.warning(f"Konnte Progress-Datei {progress_path} nicht lesen, starte ohne Fortschritt: {e}")
         return {}
@@ -146,7 +164,7 @@ def _read_progress_file(work_path):
 
 def load_segment_progress(work_path):
     """Lädt {segment_dateiname: video_id} bereits erfolgreich hochgeladener Segmente, falls vorhanden."""
-    return {k: v for k, v in _read_progress_file(work_path).items() if k != _SEGMENT_TIME_KEY}
+    return {k: v for k, v in _read_progress_file(work_path).items() if k not in _META_KEYS}
 
 
 def load_progress_segment_time(work_path):
@@ -156,18 +174,21 @@ def load_progress_segment_time(work_path):
     enthalten den Wert nicht; sie stammen immer vom festen 10h-Splitting.
     """
     data = _read_progress_file(work_path)
-    if not any(k != _SEGMENT_TIME_KEY for k in data):
+    if not any(k not in _META_KEYS for k in data):
         return None
     value = data.get(_SEGMENT_TIME_KEY, config.LEGACY_SEGMENT_TIME_SEC)
-    return value if isinstance(value, int) and value > 0 else config.LEGACY_SEGMENT_TIME_SEC
+    return value if isinstance(value, int) and value >= 0 else config.LEGACY_SEGMENT_TIME_SEC
 
 
 def save_segment_progress(work_path, progress, segment_time_sec=None):
     """Persistiert den aktuellen Fortschritt sofort nach jedem erfolgreichen Segment-Upload."""
     progress_path = _progress_file_path(work_path)
     data = dict(progress)
-    if segment_time_sec:
+    if segment_time_sec is not None:
         data[_SEGMENT_TIME_KEY] = int(segment_time_sec)
+        size = _file_size(work_path)
+        if size is not None:
+            data[_FILE_SIZE_KEY] = size
     try:
         with open(progress_path, "w", encoding="utf-8") as f:
             json.dump(data, f)

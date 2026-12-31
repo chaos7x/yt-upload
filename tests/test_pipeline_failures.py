@@ -145,3 +145,27 @@ class TestExitCode:
     def test_successful_manual_upload_exits_normally(self, main_module, env, monkeypatch):
         self._main(main_module, monkeypatch, str(_video(env.in_dir)))
         assert len(env.uploads) == 1
+
+
+class TestProgressIdentity:
+    def test_other_video_with_same_name_is_uploaded_completely(self, pipeline, env):
+        env.split = _two_parts
+        env.fail_on = 1
+        pipeline.process_single_file(str(_video(env.in_dir)))
+        assert _names(env.retry_dir) == ["video.mkv"]
+        env.uploads.clear()
+        pipeline.process_single_file(str(_video(env.in_dir, content=b"ein ganz anderes Video")))
+        assert len(env.uploads) == 2
+
+    def test_same_video_continues_after_retry(self, pipeline, env):
+        env.split = _two_parts
+        env.fail_on = 1
+        pipeline.process_single_file(str(_video(env.in_dir)))
+        os.rename(env.retry_dir / "video.mkv", env.in_dir / "video.mkv")
+        pipeline.process_single_file(str(env.in_dir / "video.mkv"))
+        assert [os.path.basename(u["file_path"]) for u in env.uploads] == ["video_part00.mkv", "video_part01.mkv"]
+
+    def test_split_length_zero_survives_roundtrip(self, fileutils, tmp_path):
+        work = str(_video(tmp_path))
+        fileutils.save_segment_progress(work, {"video.mkv": "id"}, 0)
+        assert fileutils.load_progress_segment_time(work) == 0
