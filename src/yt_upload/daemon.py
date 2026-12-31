@@ -350,7 +350,11 @@ def run_daemon():
 
             input_file = wait_for_input(config.IN_DIR, inotify_adapter=inotify_adapter)
             if input_file:
-                process_single_file(input_file, args=None, wait_for_settle=not last_input_from_event)
+                try:
+                    process_single_file(input_file, args=None, wait_for_settle=not last_input_from_event)
+                except Exception as e:  # noqa: BLE001 - z.B. Verschieben nach WORK_DIR nicht möglich (Rechte, Platte voll): weiterlaufen und später erneut versuchen
+                    logger.error(f"Datei {input_file} konnte nicht verarbeitet werden, neuer Versuch in 10s: {e}")
+                    time.sleep(10)
     except KeyboardInterrupt:
         # Fallback, falls SIGINT ausnahmsweise doch als Exception ankommt (z.B. wenn
         # install_signal_handlers() den Handler aus irgendeinem Grund nicht setzen konnte).
