@@ -34,7 +34,12 @@ def seconds_since_last_change(file_path):
         st = os.stat(file_path)
     except OSError:
         return None
-    return time.time() - max(st.st_mtime, st.st_ctime)
+    now = time.time()
+    # Eine mtime in der Zukunft (falsch gestellte Kamera, FAT-Zeitzone) ist kein
+    # Hinweis auf einen laufenden Schreibvorgang - die Datei gälte sonst bis
+    # dahin als "wird noch geschrieben" und bliebe liegen.
+    mtime = st.st_mtime if st.st_mtime <= now else st.st_ctime
+    return now - max(mtime, st.st_ctime)
 
 
 def is_file_settled(file_path, settle_sec=None):
