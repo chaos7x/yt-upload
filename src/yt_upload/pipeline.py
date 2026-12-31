@@ -122,6 +122,8 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
     dieser Verzeichnisse wäre nur überraschendes Verhalten. Ein eventuelles
     Splitting bei Überlänge (> split_hours, Standard 3,5h) schreibt seine Segmente in diesem Fall in
     ein per tempfile.mkdtemp() erzeugtes Temp-Verzeichnis statt nach WORK_DIR.
+
+    Gibt True zurück, wenn alle Teile hochgeladen sind, sonst False.
     """
     filename = os.path.basename(file_path)
     logger.info(f"--- VERARBEITE DATEI: {filename} ---")
@@ -137,7 +139,7 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
             _quarantine_symlink(file_path, filename)
         else:
             logger.warning(f"⚠️ Symlink wird nicht verarbeitet (Sicherheitsrisiko): {filename}.")
-        return
+        return False
 
     # Noch wachsende Datei (z.B. großer Kopiervorgang nach IN_DIR) liegen
     # lassen statt sie als CORRUPT einzustufen: der Dämon bzw. der nächste
@@ -148,7 +150,7 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
     # komplett hineingeschoben - sofort verarbeiten.
     if manage_files and wait_for_settle and not is_file_settled(file_path):
         _log_not_settled(file_path, filename)
-        return
+        return False
 
     # Vorab-Prüfung auf Integrität der Quelldatei
     before = _size_and_mtime(file_path)
@@ -156,18 +158,18 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
         if not os.path.exists(file_path):
             # Während der Prüfung verschoben/gelöscht: nichts mehr zu tun
             logger.warning(f"Datei ist inzwischen verschwunden, übersprungen: {filename}")
-            return
+            return False
         if manage_files and _size_and_mtime(file_path) != before:
             # Während der Prüfung wieder gewachsen: kein Defekt, nur noch nicht fertig
             _log_not_settled(file_path, filename)
-            return
+            return False
         if manage_files:
             logger.error(f"Datei unvollständig oder ungültig: {filename}. Verschiebe nach CORRUPT...")
             target_corrupt = resolve_target_path(config.CORRUPT_DIR, filename)
             shutil.move(file_path, target_corrupt)
         else:
             logger.error(f"Datei unvollständig oder ungültig: {filename}.")
-        return
+        return False
 
     split_temp_dir = None
     split_output_dir = None
@@ -188,11 +190,12 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
     meta = {}
     try:
         meta = extract_metadata_and_thumb(work_path)
-        _upload_work_file(file_path, work_path, filename, args, manage_files, meta, split_output_dir)
+        return _upload_work_file(file_path, work_path, filename, args, manage_files, meta, split_output_dir)
     except Exception as e:  # noqa: BLE001 - siehe oben, der Dämon soll mit der nächsten Datei weitermachen
         logger.error(f"Verarbeitung von {filename} fehlgeschlagen: {e}")
         if manage_files:
             _move_failed_work_file(work_path, filename)
+        return False
     finally:
         cleanup_generated_thumbnail(meta.get("thumb_path"))
         if split_temp_dir:
@@ -211,7 +214,7 @@ def _move_failed_work_file(work_path, filename):
 
 
 def _upload_work_file(file_path, work_path, filename, args, manage_files, meta, split_output_dir):
-    """Schritte 3-6 von process_single_file(): Metadaten zusammenführen, splitten, hochladen, wegräumen."""
+    """Schritte 3-6 von process_single_file(): Metadaten zusammenführen, splitten, hochladen, wegräumen. True bei Erfolg."""
     # Zusammenführen von Argumenten und Container-Metadaten
     # (Reihenfolge jeweils: CLI-Argument -> Container-Metadaten -> config-Default)
     raw_title = _arg(args, "title", meta["title"]) or os.path.splitext(filename)[0]
@@ -382,7 +385,7 @@ def _upload_work_file(file_path, work_path, filename, args, manage_files, meta, 
                 shutil.move(work_path, target_corrupt)
                 cleanup_work_files(segments, is_error=True)
                 clear_segment_progress(work_path)
-            return
+            return False
 
     if not manage_files:
         logger.info(f"Verarbeitung erfolgreich. Datei bleibt unverändert liegen: {file_path}")
@@ -395,3 +398,4 @@ def _upload_work_file(file_path, work_path, filename, args, manage_files, meta, 
         shutil.move(work_path, target_done)
         cleanup_work_files(segments)
     clear_segment_progress(work_path)
+    return True

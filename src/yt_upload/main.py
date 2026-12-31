@@ -236,8 +236,15 @@ def main():
         _apply_description_file(args)
 
         total = len(args.files)
-        for index, file_path in enumerate(args.files):
-            process_single_file(file_path, _resolve_file_args(args, index, total), manage_files=False)
+        failed = [
+            file_path for index, file_path in enumerate(args.files)
+            if not process_single_file(file_path, _resolve_file_args(args, index, total), manage_files=False)
+        ]
+        # Exit-Code 1, damit z.B. `yt-upload video.mp4 && rm video.mp4` bei
+        # einem fehlgeschlagenen Upload nicht das Original löscht.
+        if failed:
+            logger.error(f"{len(failed)} von {total} Datei(en) nicht hochgeladen: {', '.join(failed)}")
+            sys.exit(1)
 
     # Modus 2: Auto-Batch – verarbeitet alle bereits vorhandenen Dateien nacheinander
     elif args.auto:

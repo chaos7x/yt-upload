@@ -125,3 +125,23 @@ class TestGeneratedThumbnail:
 def test_file_vanishing_during_check_does_not_raise(pipeline, env):
     pipeline.process_single_file(str(env.in_dir / "weg.mkv"))
     assert _names(env.corrupt_dir) == []
+
+
+class TestExitCode:
+    def _main(self, main_module, monkeypatch, *argv):
+        monkeypatch.setattr(main_module.sys, "argv", ["yt-upload", *argv])
+        monkeypatch.setattr(main_module, "setup_logging", lambda: None)
+        monkeypatch.setattr(main_module.config, "load_configuration", lambda **_k: None)
+        main_module.main()
+
+    def test_failed_manual_upload_exits_with_1_but_tries_all_files(self, main_module, env, monkeypatch):
+        env.fail_on = 0
+        files = [str(_video(env.in_dir, n)) for n in ("a.mkv", "b.mkv")]
+        with pytest.raises(SystemExit) as exc:
+            self._main(main_module, monkeypatch, *files)
+        assert exc.value.code == 1
+        assert [os.path.basename(u["file_path"]) for u in env.uploads] == ["b.mkv"]
+
+    def test_successful_manual_upload_exits_normally(self, main_module, env, monkeypatch):
+        self._main(main_module, monkeypatch, str(_video(env.in_dir)))
+        assert len(env.uploads) == 1
