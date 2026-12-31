@@ -49,3 +49,11 @@ def test_ffmpeg_does_not_consume_stdin(tmp_path):
     res = subprocess.run([sys.executable, "-c", code, str(video)], input="a.mkv\nb.mkv\n",
                          capture_output=True, text=True, env=env, check=True)
     assert res.stdout == "a.mkv\nb.mkv\n"
+
+
+@pytest.mark.parametrize("name", ["100% Fun.mkv", "50%d.mkv"])
+def test_percent_sign_in_filename(media, tmp_path, name):
+    video = _make(tmp_path / name)
+    segments = media.split_video_if_needed(str(video), str(tmp_path), 1)
+    stem = name[:-4]
+    assert [os.path.basename(s) for s in segments] == [f"{stem}_part{i:02d}.mkv" for i in range(3)]

@@ -290,7 +290,8 @@ def split_video_if_needed(work_path, output_dir=None, segment_time_sec=None):
     max_base = 255 - len(os.fsencode(f"_part000{ext}"))
     if len(os.fsencode(base_name)) > max_base:
         base_name = os.fsencode(base_name)[:max_base].decode("utf-8", "ignore")
-    segment_pattern = os.path.join(output_dir, f"{base_name}_part%02d{ext}")
+    # Ein "%" im Pfad (z.B. "100% Fun.mkv") hält ffmpeg sonst für einen Platzhalter
+    segment_pattern = os.path.join(output_dir, base_name).replace("%", "%%") + f"_part%02d{ext.replace('%', '%%')}"
 
     # Alte Segmente entfernen, falls noch vorhanden
     for item in os.listdir(output_dir):
