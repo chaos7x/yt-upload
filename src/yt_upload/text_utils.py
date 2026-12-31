@@ -22,12 +22,20 @@ def truncate_title(title: str, max_length: int = 100) -> str:
     return title[: max_length - 3].rstrip() + "..."
 
 
+# Kategorien mit "assignable": true (videoCategories.list). Die übrigen
+# (18, 21, 30-44: Horror, Drama, Family, ...) führt YouTube nur auf, ein Upload
+# damit scheitert mit invalidCategoryId.
+_ASSIGNABLE_CATEGORY_IDS = {"1", "2", "10", "15", "17", "19", "20", "22", "23", "24", "25", "26", "27", "28", "29"}
+
+
 def get_valid_category_id(category_input):
     """Mappt Kategorie-Namen auf die offiziellen numerischen YouTube-IDs."""
     if not category_input:
         return "22"
 
-    if str(category_input).isdigit():
+    # Nur vergebene IDs durchreichen: der genre-Tag von tw-recorder ist der
+    # Name des Spiels, und das kann auch "2048" heißen.
+    if str(category_input).isdigit() and str(category_input) in _ASSIGNABLE_CATEGORY_IDS:
         return str(category_input)
 
     cat_lower = str(category_input).lower()
@@ -66,7 +74,7 @@ def get_valid_category_id(category_input):
     }
 
     for key, val in mapping.items():
-        if key in cat_lower:
+        if key in cat_lower and val in _ASSIGNABLE_CATEGORY_IDS:
             return val
 
     return "22"
@@ -88,6 +96,25 @@ def normalize_recording_date(value):
         return parsed.isoformat().replace("+00:00", "Z")
 
     return value
+
+
+def usable_tag_date(value):
+    """
+    DATE-Tag, sofern er ein vollständiges Datum enthält, sonst None. Ein reines
+    Jahr ("2023", bei Musikvideos üblich) oder "00000000" lehnt die API als
+    invalidRecordingDetails ab - daran soll nicht der ganze Upload scheitern.
+    """
+    try:
+        normalized = normalize_recording_date(value)
+    except ValueError:
+        normalized = None
+    start = parse_start_time(normalized)
+    if start is None:
+        if value:
+            logger.info(f"DATE-Tag '{value}' ist kein vollständiges Datum und wird nicht als Aufnahmedatum verwendet.")
+        return None
+    # Reines Datum unverändert lassen, das wandelt normalize_recording_date() beim Upload um
+    return value if normalized != value.strip() else format_recording_datetime(start)
 
 
 def parse_start_time(value):
@@ -151,7 +178,9 @@ def sanitize_text(text):
     text = text.replace("<", "").replace(">", "")
 
     # Steuerzeichen entfernen (NUL, BEL etc.), \n dabei ausdrücklich erhalten
-    cleaned_chars = [c for c in text if c == '\n' or unicodedata.category(c) != 'Cc']
+    # sowie einzelne Surrogates ('Cs'): so stellt Python nicht als UTF-8 lesbare Bytes
+    # eines Dateinamens dar, der ohne title-Tag zum Titel wird - die API nimmt sie nicht an.
+    cleaned_chars = [c for c in text if c == '\n' or unicodedata.category(c) not in ('Cc', 'Cs')]
     result = ''.join(cleaned_chars)
 
     # Nur horizontalen Whitespace (Leerzeichen/Tabs/\r) pro Zeile zusammenfassen -

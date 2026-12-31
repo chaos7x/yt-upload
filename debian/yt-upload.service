@@ -12,6 +12,10 @@ SupplementaryGroups=media-pipeline
 ExecStart=/usr/bin/yt-upload -D
 Restart=on-failure
 RestartSec=5
+# SIGTERM nur an yt-upload selbst, nicht an ein gerade laufendes ffmpeg: sonst
+# bricht ein Stopp waehrend des Splittings ffmpeg ab, und das heile Video
+# landet als vermeintlich defekt in CORRUPT_DIR.
+KillMode=mixed
 
 # --- Hardening ---
 # ReadWritePaths deckt genau das ab, was der Daemon tatsaechlich beschreibt:

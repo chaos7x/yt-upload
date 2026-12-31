@@ -110,3 +110,13 @@ class TestPipelineStartTime:
         calls = _run(pipeline, monkeypatch, tmp_path, DEFAULT_META, segments=2, args=args)
         assert [c["rec_date"] for c in calls] == ["2026-10-01T20:15:00Z", "2026-10-02T06:15:00Z"]
         assert calls[1]["desc"].startswith("Aufnahmestart: 02.10.2026 06:15 UTC")
+
+
+@pytest.mark.parametrize("tag, expected", [
+    ("2023", None), ("2023-05", None), ("00000000", None), ("unbekannt", None), (None, None),
+    ("20261001", "20261001"), ("2026-10-01", "2026-10-01"),
+    ("2026-10-01T22:15:00+02:00", "2026-10-01T20:15:00Z"),
+])
+def test_date_tag_is_only_used_if_complete(pipeline, monkeypatch, tmp_path, tag, expected):
+    calls = _run(pipeline, monkeypatch, tmp_path, {**DEFAULT_META, "recording_start": None, "date": tag})
+    assert calls[0]["rec_date"] == expected

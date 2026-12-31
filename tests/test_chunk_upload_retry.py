@@ -470,3 +470,38 @@ class TestOpenLinkFailureHandling:
 
         assert result == "vid_open_link_ok"
         assert opened == ["https://www.youtube.com/watch?v=vid_open_link_ok"]
+
+
+class TestUnconfirmedUpload:
+    def _upload(self, youtube_api, monkeypatch, path, responses):
+        session = FakeSession(FakeResponse(200, headers={"Location": "https://fake/s"}), responses)
+        _install_fake_session(monkeypatch, youtube_api, session)
+        result = youtube_api.upload_single_video(
+            file_path=path, title="Test", desc="", category=None, tags=None,
+            rec_date=None, thumb_path=None, playlist_name=None, chunksize=262144,
+        )
+        return result, session
+
+    def test_308_without_range_means_nothing_was_stored(self, youtube_api, monkeypatch, large_video_file):
+        result, session = self._upload(youtube_api, monkeypatch, large_video_file, [
+            FakeResponse(308), FakeResponse(308, headers={"Range": "bytes=0-262143"}),
+            FakeResponse(200, json_data={"id": "vid"}),
+        ])
+        assert result == "vid"
+        assert session.put_headers_seen[1]["Content-Range"] == "bytes 0-262143/300000"
+
+    def test_all_bytes_stored_but_no_id_asks_for_status(self, youtube_api, monkeypatch, video_file):
+        result, _ = self._upload(youtube_api, monkeypatch, video_file, [
+            FakeResponse(308, headers={"Range": "bytes=0-9"}), FakeResponse(200, json_data={"id": "vid"}),
+        ])
+        assert result == "vid"
+
+    def test_missing_video_id_is_a_failure(self, youtube_api, monkeypatch, video_file):
+        with pytest.raises(RuntimeError):
+            self._upload(youtube_api, monkeypatch, video_file, [
+                FakeResponse(308, headers={"Range": "bytes=0-9"}), FakeResponse(308, headers={"Range": "bytes=0-9"}),
+            ])
+
+    def test_gives_up_when_server_offset_does_not_move(self, youtube_api, monkeypatch, video_file):
+        with pytest.raises(RuntimeError, match="kommt nicht voran"):
+            self._upload(youtube_api, monkeypatch, video_file, [FakeResponse(308) for _ in range(50)])

@@ -1,7 +1,6 @@
 """Orchestrierung: process_single_file() steuert eine einzelne Datei durch
 Validierung, Metadaten-Extraktion, Splitting, Upload und Aufräumen."""
 
-import contextlib
 import datetime
 import logging
 import os
@@ -10,11 +9,13 @@ import tempfile
 
 from yt_upload import config
 from yt_upload.fileutils import (
+    cleanup_generated_thumbnail,
     cleanup_work_files,
     clear_segment_progress,
     is_file_settled,
     load_progress_segment_time,
     load_segment_progress,
+    move_to_retry,
     resolve_target_path,
     save_segment_progress,
     seconds_since_last_change,
@@ -31,8 +32,10 @@ from yt_upload.text_utils import (
     parse_start_time,
     sanitize_text,
     segment_start_time,
+    truncate_title,
+    usable_tag_date,
 )
-from yt_upload.youtube_api import QuotaExceededError, upload_single_video
+from yt_upload.youtube_api import RETRY_LATER_ERRORS, upload_single_video
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +125,12 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
     dieser Verzeichnisse wäre nur überraschendes Verhalten. Ein eventuelles
     Splitting bei Überlänge (> split_hours, Standard 3,5h) schreibt seine Segmente in diesem Fall in
     ein per tempfile.mkdtemp() erzeugtes Temp-Verzeichnis statt nach WORK_DIR.
+
+    Gibt True zurück, wenn alle Teile hochgeladen sind, sonst False.
     """
+    # Absolut, weil ffmpeg einen relativen Namen wie "S01:E02.mkv" als
+    # Protokoll "S01:" liest und einen mit "-" am Anfang als Option.
+    file_path = os.path.abspath(file_path)
     filename = os.path.basename(file_path)
     logger.info(f"--- VERARBEITE DATEI: {filename} ---")
 
@@ -137,7 +145,7 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
             _quarantine_symlink(file_path, filename)
         else:
             logger.warning(f"⚠️ Symlink wird nicht verarbeitet (Sicherheitsrisiko): {filename}.")
-        return
+        return False
 
     # Noch wachsende Datei (z.B. großer Kopiervorgang nach IN_DIR) liegen
     # lassen statt sie als CORRUPT einzustufen: der Dämon bzw. der nächste
@@ -148,22 +156,26 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
     # komplett hineingeschoben - sofort verarbeiten.
     if manage_files and wait_for_settle and not is_file_settled(file_path):
         _log_not_settled(file_path, filename)
-        return
+        return False
 
     # Vorab-Prüfung auf Integrität der Quelldatei
     before = _size_and_mtime(file_path)
     if not is_file_ready_and_valid(file_path):
+        if not os.path.exists(file_path):
+            # Während der Prüfung verschoben/gelöscht: nichts mehr zu tun
+            logger.warning(f"Datei ist inzwischen verschwunden, übersprungen: {filename}")
+            return False
         if manage_files and _size_and_mtime(file_path) != before:
             # Während der Prüfung wieder gewachsen: kein Defekt, nur noch nicht fertig
             _log_not_settled(file_path, filename)
-            return
+            return False
         if manage_files:
             logger.error(f"Datei unvollständig oder ungültig: {filename}. Verschiebe nach CORRUPT...")
             target_corrupt = resolve_target_path(config.CORRUPT_DIR, filename)
             shutil.move(file_path, target_corrupt)
         else:
             logger.error(f"Datei unvollständig oder ungültig: {filename}.")
-        return
+        return False
 
     split_temp_dir = None
     split_output_dir = None
@@ -178,8 +190,39 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
         split_temp_dir = tempfile.mkdtemp(prefix="yt-upload-split-")
         split_output_dir = split_temp_dir
 
-    meta = extract_metadata_and_thumb(work_path)
+    # Ab hier liegt die Datei (manage_files=True) in WORK_DIR, wo sie niemand
+    # erneut aufgreift: auch ein Fehler außerhalb des Uploads (z.B. beim
+    # Splitting) darf deshalb nicht nach oben durchschlagen.
+    meta = {}
+    try:
+        meta = extract_metadata_and_thumb(work_path)
+        return _upload_work_file(file_path, work_path, filename, args, manage_files, meta, split_output_dir)
+    except Exception as e:  # noqa: BLE001 - siehe oben, der Dämon soll mit der nächsten Datei weitermachen
+        logger.error(f"Verarbeitung von {filename} fehlgeschlagen: {e}")
+        if manage_files:
+            _move_failed_work_file(work_path, filename)
+        return False
+    finally:
+        cleanup_generated_thumbnail(meta.get("thumb_path"))
+        if split_temp_dir:
+            shutil.rmtree(split_temp_dir, ignore_errors=True)
 
+
+def _move_failed_work_file(work_path, filename):
+    """Räumt eine Datei nach einem Fehler außerhalb des Uploads aus WORK_DIR: mit Teilfortschritt nach RETRY, sonst nach CORRUPT."""
+    try:
+        if load_segment_progress(work_path):
+            target = move_to_retry(work_path, filename)
+        else:
+            target = resolve_target_path(config.CORRUPT_DIR, filename)
+            shutil.move(work_path, target)
+        logger.warning(f"Original verschoben nach: {target}")
+    except OSError as e:
+        logger.error(f"Konnte {filename} nicht aus WORK verschieben, Datei bleibt dort liegen: {e}")
+
+
+def _upload_work_file(file_path, work_path, filename, args, manage_files, meta, split_output_dir):
+    """Schritte 3-6 von process_single_file(): Metadaten zusammenführen, splitten, hochladen, wegräumen. True bei Erfolg."""
     # Zusammenführen von Argumenten und Container-Metadaten
     # (Reihenfolge jeweils: CLI-Argument -> Container-Metadaten -> config-Default)
     raw_title = _arg(args, "title", meta["title"]) or os.path.splitext(filename)[0]
@@ -202,7 +245,7 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
     # Quellstream mitkopieren und wäre dann keine Aufnahme-Startzeit.
     start_time = parse_start_time(meta.get("recording_start"))
     rec_date_arg = _arg(args, "recording_date")
-    rec_date = rec_date_arg or meta["date"]
+    rec_date = rec_date_arg or usable_tag_date(meta["date"])
     thumb_path = _arg(args, "thumbnail", meta["thumb_path"])
 
     privacy = _arg(args, "privacy")
@@ -250,12 +293,6 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
     segments = split_video_if_needed(work_path, output_dir=split_output_dir, segment_time_sec=segment_time)
     was_split = segments != [work_path]
 
-    if split_temp_dir and not was_split:
-        # Kein Splitting nötig gewesen - leeres Temp-Verzeichnis wieder entfernen.
-        with contextlib.suppress(OSError):
-            os.rmdir(split_temp_dir)
-        split_temp_dir = None
-
     # Fortschritt aus einem evtl. vorherigen fehlgeschlagenen Lauf laden (Segment-Dateiname -> Video-ID)
     progress = load_segment_progress(work_path)
     if progress:
@@ -271,7 +308,9 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
 
         part_title = title_base
         if len(segments) > 1:
-            part_title = f"{title_base} (Teil {idx + 1}/{len(segments)})"
+            # Basis kürzen, nicht das Ergebnis: sonst fiele bei langen Titeln gerade die Nummer weg
+            suffix = f" (Teil {idx + 1}/{len(segments)})"
+            part_title = truncate_title(title_base, 100 - len(suffix)) + suffix
 
         # Bei Splitting beginnt jedes Segment um idx * segment_time später
         part_desc = desc_base
@@ -327,30 +366,25 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
                     clear_segment_progress(work_path)
                 if was_split:
                     cleanup_work_files(segments, is_error=True)
-                if split_temp_dir:
-                    with contextlib.suppress(OSError):
-                        os.rmdir(split_temp_dir)
             elif progress:
                 # Mind. ein Segment wurde bereits erfolgreich hochgeladen: NICHT nach CORRUPT verschieben,
                 # sonst gehen Original + Fortschritt-Zuordnung verloren und bereits hochgeladene Segmente
                 # würden bei einem erneuten Lauf ein zweites Mal hochgeladen.
-                target_retry = resolve_target_path(config.RETRY_DIR, filename)
+                target_retry = move_to_retry(work_path, filename)
                 logger.warning(
                     f"{len(progress)} von {len(segments)} Segment(en) bereits erfolgreich hochgeladen. "
-                    f"Verschiebe Original nach RETRY statt CORRUPT, Fortschritt bleibt erhalten: {target_retry}"
+                    f"Original nach RETRY statt CORRUPT verschoben, Fortschritt bleibt erhalten: {target_retry}"
                 )
-                shutil.move(work_path, target_retry)
                 # Nur die noch nicht hochgeladenen Segmente lokal aufräumen; bereits hochgeladene
                 # Segment-Dateien können ebenfalls entfernt werden, da das Video schon bei YouTube liegt.
                 cleanup_work_files(segments, is_error=True)
-            elif isinstance(e, QuotaExceededError):
-                # Kein Problem mit der Datei selbst - ein taegliches API-/Kanal-Upload-
-                # Kontingent ist aufgebraucht und loest sich von allein wieder auf (Reset
-                # Mitternacht Pacific Time bzw. ~24h spaeter). Nach CORRUPT wuerde die Datei
-                # faelschlich als dauerhaft fehlerhaft markiert und nie automatisch erneut
-                # versucht.
+            elif isinstance(e, RETRY_LATER_ERRORS):
+                # Kein Problem mit der Datei selbst: Kontingent aufgebraucht (loest sich nach
+                # ~24h von allein), Netz-/Serverausfall oder ungueltige Zugangsdaten. Nach
+                # CORRUPT wuerde die Datei faelschlich als dauerhaft fehlerhaft markiert und
+                # nie automatisch erneut versucht.
                 target_retry = resolve_target_path(config.RETRY_DIR, filename)
-                logger.warning(f"Kontingent-Limit erreicht, verschiebe nach RETRY statt CORRUPT: {target_retry}")
+                logger.warning(f"Fehler liegt nicht an der Datei, verschiebe nach RETRY statt CORRUPT: {target_retry}")
                 shutil.move(work_path, target_retry)
                 cleanup_work_files(segments, is_error=True)
                 clear_segment_progress(work_path)
@@ -359,15 +393,12 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
                 shutil.move(work_path, target_corrupt)
                 cleanup_work_files(segments, is_error=True)
                 clear_segment_progress(work_path)
-            return
+            return False
 
     if not manage_files:
         logger.info(f"Verarbeitung erfolgreich. Datei bleibt unverändert liegen: {file_path}")
         if was_split:
             cleanup_work_files(segments)
-        if split_temp_dir:
-            with contextlib.suppress(OSError):
-                os.rmdir(split_temp_dir)
     else:
         # Bei Erfolg ins DONE-Verzeichnis verschieben
         target_done = resolve_target_path(config.DONE_DIR, filename)
@@ -375,3 +406,4 @@ def process_single_file(file_path, args=None, manage_files=True, wait_for_settle
         shutil.move(work_path, target_done)
         cleanup_work_files(segments)
     clear_segment_progress(work_path)
+    return True

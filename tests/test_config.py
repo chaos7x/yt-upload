@@ -1,5 +1,12 @@
 """Tests für load_configuration(), _resolve_log_level_name() und _resolve_credentials_file() (config.py)."""
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
 
 def _write_config(tmp_path, content):
     path = tmp_path / "upload.conf"
@@ -184,3 +191,66 @@ class TestUseConfigFile:
         assert config.VIDEO_PRIVACY == "unlisted"  # Default, nicht aus der System-Config
         assert config.DEFAULT_TAGS == "Eigen"
         assert config.CONF_PATH == str(own_conf)
+
+
+def _load(config, monkeypatch, tmp_path, text):
+    conf = tmp_path / "upload.conf"
+    conf.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(config, "CONF_PATH", str(conf))
+    monkeypatch.setattr(config, "CONF_D_DIR", str(tmp_path / "conf.d"))
+    config.load_configuration()
+
+
+def test_percent_sign_in_value(config, tmp_path, monkeypatch):
+    _load(config, monkeypatch, tmp_path, "[settings]\ndefault_description = 100% Gameplay\n")
+    assert config.DEFAULT_DESCRIPTION == "100% Gameplay"
+
+
+@pytest.mark.parametrize("line, name", [
+    ("allow_embedding = ja", "ALLOW_EMBEDDING"),
+    ("auto_thumb_min_sec = 15s", "AUTO_THUMB_MIN_SEC"),
+    ("enable_dynamic_playlists = vielleicht", "DYNAMIC_PLAYLISTS"),
+    ("add_start_time_to_description = nö", "ADD_START_TIME_TO_DESCRIPTION"),
+    ("done_retention_days = sieben", "DONE_RETENTION_DAYS"),
+    ("incoming_settle_seconds = 1m", "INCOMING_SETTLE_SEC"),
+])
+def test_typo_keeps_current_value_with_warning(config, tmp_path, monkeypatch, caplog, line, name):
+    before = getattr(config, name)
+    _load(config, monkeypatch, tmp_path, f"[settings]\n{line}\nplaylist_name = Liste\n")
+    assert getattr(config, name) == before
+    assert config.PLAYLIST_NAME == "Liste"
+    assert line.split(" ", maxsplit=1)[0] in caplog.text
+
+
+def test_invalid_health_stale_seconds_does_not_prevent_start():
+    env = {**os.environ, "HEALTH_STALE_SECONDS": "5m", "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    code = "from yt_upload import config; print(config.HEALTH_STALE_SECONDS)"
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=False)
+    assert res.stdout.strip() == "300", res.stderr
+
+
+def test_broken_config_keeps_force_private_and_split_hours(config, tmp_path, monkeypatch):
+    _load(config, monkeypatch, tmp_path, "[force_private]\nkanal = true\n[split_hours]\nkanal = 2\n")
+    _load(config, monkeypatch, tmp_path, "force_private]\nkanal = true\n")
+    assert config.FORCE_PRIVATE_ARTISTS == ["kanal"]
+    assert config.SPLIT_HOURS_ARTISTS == {"kanal": 7200}
+    # Bewusst entfernte Einträge fallen weiterhin weg
+    _load(config, monkeypatch, tmp_path, "[force_private]\n")
+    assert config.FORCE_PRIVATE_ARTISTS == []
+
+
+@pytest.mark.parametrize("name", [
+    "IN_DIR", "WORK_DIR", "DONE_DIR", "CORRUPT_DIR", "RETRY_DIR", "CREDENTIALS_FILE", "VIDEO_PRIVACY", "LOG_FILE",
+])
+def test_empty_env_var_counts_as_unset(config, tmp_path, monkeypatch, name):
+    before, explicit_before = getattr(config, name), config.LOG_FILE_EXPLICIT
+    monkeypatch.setenv(name, "")
+    _load(config, monkeypatch, tmp_path, "")
+    assert before and getattr(config, name) == before
+    assert config.LOG_FILE_EXPLICIT == explicit_before
+
+
+def test_on_is_accepted_in_env_like_in_config(config, tmp_path, monkeypatch):
+    monkeypatch.setenv("ENABLE_DYNAMIC_PLAYLISTS", "on")
+    _load(config, monkeypatch, tmp_path, "")
+    assert config.DYNAMIC_PLAYLISTS is True
