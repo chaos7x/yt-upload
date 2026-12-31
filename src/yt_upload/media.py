@@ -14,6 +14,15 @@ from yt_upload.text_utils import sanitize_text, truncate_title
 logger = logging.getLogger(__name__)
 
 
+def _run(cmd, check):
+    """
+    Startet ffmpeg/ffprobe mit Textausgabe. errors="replace": ffmpeg gibt Tags
+    und Dateinamen unverändert aus, ein Latin-1-Umlaut darin wäre sonst ein
+    UnicodeDecodeError.
+    """
+    return subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", check=check)
+
+
 def is_file_ready_and_valid(file_path, wait_interval=5, max_checks=180):
     """
     Prüft, ob eine Datei vollständig geschrieben wurde (Größenprüfung über Zeit)
@@ -55,7 +64,7 @@ def is_file_ready_and_valid(file_path, wait_interval=5, max_checks=180):
         "-of", "default=noprint_wrappers=1:nokey=1",
         file_path
     ]
-    res = subprocess.run(cmd_check, capture_output=True, text=True, check=False)
+    res = _run(cmd_check, check=False)
     if res.returncode != 0:
         logger.warning(f"FFprobe-Check fehlgeschlagen (evtl. unvollständig oder ungültiges Format): {os.path.basename(file_path)}")
         return False
@@ -110,7 +119,7 @@ def extract_metadata_and_thumb(file_path):
             "-show_streams",
             file_path
         ]
-        res = subprocess.run(cmd_probe, capture_output=True, text=True, check=True)
+        res = _run(cmd_probe, check=True)
         probe_data = json.loads(res.stdout)
         streams = probe_data.get("streams", [])
 
@@ -151,7 +160,7 @@ def extract_metadata_and_thumb(file_path):
             "ffmpeg", "-y", "-i", file_path,
             "-map", "0:v", "-map", "-0:V", "-frames:v", "1", temp_attach
         ]
-        subprocess.run(cmd_cover, capture_output=True, text=True, check=False)
+        _run(cmd_cover, check=False)
 
         # Bild-Attachments, deren Mimetype ffmpegs Matroska-Demuxer nicht als
         # attached_pic kennt (v.a. image/webp - yt-dlp konvertiert das WebP-
@@ -165,14 +174,14 @@ def extract_metadata_and_thumb(file_path):
                     "ffmpeg", "-y", f"-dump_attachment:{cover_idx}", temp_raw,
                     "-i", file_path, "-t", "0", "-f", "null", "-"
                 ]
-                subprocess.run(cmd_dump, capture_output=True, text=True, check=False)
+                _run(cmd_dump, check=False)
                 if os.path.exists(temp_raw) and os.path.getsize(temp_raw) > 0:
                     cmd_dec = ["ffmpeg", "-y", "-i", temp_raw, "-frames:v", "1", temp_attach]
-                    subprocess.run(cmd_dec, capture_output=True, text=True, check=False)
+                    _run(cmd_dec, check=False)
 
         if os.path.exists(temp_attach) and os.path.getsize(temp_attach) > 0:
             cmd_conv = ["ffmpeg", "-y", "-i", temp_attach, "-q:v", "2", thumb_path]
-            subprocess.run(cmd_conv, capture_output=True, text=True, check=False)
+            _run(cmd_conv, check=False)
 
         # Fallback: Frame an bestimmter Position im Video als Thumbnail rendern
         if (not os.path.exists(thumb_path) or os.path.getsize(thumb_path) == 0) and config.AUTO_GENERATE_THUMBNAIL:
@@ -196,7 +205,7 @@ def extract_metadata_and_thumb(file_path):
                 "-q:v", "2",
                 thumb_path
             ]
-            subprocess.run(cmd_frame, capture_output=True, text=True, check=False)
+            _run(cmd_frame, check=False)
 
             if not os.path.exists(thumb_path) or os.path.getsize(thumb_path) == 0:
                 logger.warning("Seek fehlgeschlagen, versuche ersten Keyframe zu greifen...")
@@ -208,7 +217,7 @@ def extract_metadata_and_thumb(file_path):
                     "-q:v", "2",
                     thumb_path
                 ]
-                subprocess.run(cmd_keyframe, capture_output=True, text=True, check=False)
+                _run(cmd_keyframe, check=False)
 
         if os.path.exists(thumb_path) and os.path.getsize(thumb_path) > 0:
             metadata["thumb_path"] = thumb_path
@@ -253,7 +262,7 @@ def split_video_if_needed(work_path, output_dir=None, segment_time_sec=None):
             "-of", "default=noprint_wrappers=1:nokey=1",
             work_path
         ]
-        res = subprocess.run(cmd_probe, capture_output=True, text=True, check=True)
+        res = _run(cmd_probe, check=True)
         duration_sec = float(res.stdout.strip())
     except (subprocess.SubprocessError, OSError, ValueError) as e:
         logger.error(f"Fehler bei Dauer-Ermittlung: {e}")
@@ -299,7 +308,7 @@ def split_video_if_needed(work_path, output_dir=None, segment_time_sec=None):
     ]
 
     try:
-        subprocess.run(cmd_split, capture_output=True, text=True, check=True)
+        _run(cmd_split, check=True)
     except subprocess.CalledProcessError as e:
         logger.error(f"FFmpeg Splitting fehlgeschlagen: {e.stderr}")
         raise

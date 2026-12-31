@@ -1,0 +1,39 @@
+"""Tests für media.py mit ungewöhnlichen Dateinamen, Tags und Umgebungen (echtes ffmpeg)."""
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg/ffprobe fehlt"
+)
+
+SRC = str(Path(__file__).resolve().parents[1] / "src")
+
+
+def _make(path, *extra):
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=3:size=64x64:rate=5",
+         "-g", "5", "-c:v", "mpeg4", *extra, f"file:{path}"],
+        check=True, stdin=subprocess.DEVNULL,
+    )
+    return path
+
+
+@pytest.fixture(autouse=True)
+def private_tempdir(media, monkeypatch, tmp_path):
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(media.tempfile, "tempdir", str(tmp_path / "tmp"))
+
+
+def test_latin1_tag_does_not_raise(media, tmp_path):
+    video = _make(tmp_path / "v.mkv", "-metadata", "title=K@che")
+    video.write_bytes(video.read_bytes().replace(b"K@che", b"K\xfcche"))
+    meta = media.extract_metadata_and_thumb(str(video))
+    assert meta["title"].startswith("K")
+    assert meta["thumb_path"]
+    assert len(media.split_video_if_needed(str(video), str(tmp_path), 1)) == 3
