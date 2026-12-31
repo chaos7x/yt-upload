@@ -317,7 +317,9 @@ def load_configuration(log_changes=False):
     force_private = set()
     split_hours_artists = {}
 
-    config = configparser.ConfigParser()
+    # interpolation=None: ein "%" (z.B. "100% Gameplay" in default_description)
+    # ist sonst ein Syntaxfehler, der beim Auslesen eine Ausnahme wirft
+    config = configparser.ConfigParser(interpolation=None)
     config_files = []
 
     # Prüfe ob Haupt-Konfigurationsdatei existiert

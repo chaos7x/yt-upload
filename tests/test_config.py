@@ -184,3 +184,16 @@ class TestUseConfigFile:
         assert config.VIDEO_PRIVACY == "unlisted"  # Default, nicht aus der System-Config
         assert config.DEFAULT_TAGS == "Eigen"
         assert config.CONF_PATH == str(own_conf)
+
+
+def _load(config, monkeypatch, tmp_path, text):
+    conf = tmp_path / "upload.conf"
+    conf.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(config, "CONF_PATH", str(conf))
+    monkeypatch.setattr(config, "CONF_D_DIR", str(tmp_path / "conf.d"))
+    config.load_configuration()
+
+
+def test_percent_sign_in_value(config, tmp_path, monkeypatch):
+    _load(config, monkeypatch, tmp_path, "[settings]\ndefault_description = 100% Gameplay\n")
+    assert config.DEFAULT_DESCRIPTION == "100% Gameplay"
