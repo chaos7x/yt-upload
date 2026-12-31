@@ -17,6 +17,7 @@ import os
 import select
 import struct
 import time
+from collections import deque
 
 IN_MODIFY = 0x00000002
 IN_CLOSE_WRITE = 0x00000008
@@ -68,6 +69,10 @@ class InotifyTree:
         self._fd = None
         self._fd = _check(_libc.inotify_init1(os.O_CLOEXEC))
         self._wd_to_path = {}
+        # Gelesene, noch nicht ausgelieferte Events. Überlebt den Abbruch von
+        # event_gen(): der Dämon steigt nach der ersten passenden Datei aus,
+        # die übrigen Events desselben read() gehören dann dem nächsten Aufruf.
+        self._pending = deque()
         self._poll = select.poll()
         self._poll.register(self._fd, select.POLLIN)
         self._add_tree(os.fsdecode(path))
@@ -101,11 +106,14 @@ class InotifyTree:
         while True:
             if timeout_s is not None and time.monotonic() - last_event >= timeout_s:
                 return
-            if not self._poll.poll(1000):
-                if yield_nones:
-                    yield None
-                continue
-            for wd, mask, name in self._read_events():
+            if not self._pending:
+                if not self._poll.poll(1000):
+                    if yield_nones:
+                        yield None
+                    continue
+                self._pending.extend(self._read_events())
+            while self._pending:
+                wd, mask, name = self._pending.popleft()
                 path = self._wd_to_path.get(wd)
                 if mask & IN_IGNORED:
                     self._wd_to_path.pop(wd, None)

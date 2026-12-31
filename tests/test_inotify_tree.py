@@ -90,3 +90,15 @@ class TestInotifyTree:
         tree = inotify_tree.InotifyTree(str(tmp_path), mask=_mask(inotify_tree))
         tree.close()
         tree.close()
+
+
+def test_events_survive_leaving_the_generator(inotify_tree, tmp_path):
+    """Der Dämon bricht event_gen() nach der ersten Datei ab - die zweite darf nicht verloren gehen."""
+    tree = inotify_tree.InotifyTree(str(tmp_path), mask=inotify_tree.IN_CLOSE_WRITE)
+    try:
+        (tmp_path / "a.mp4").write_bytes(b"x")
+        (tmp_path / "b.mp4").write_bytes(b"x")
+        found = [next(e for e in tree.event_gen(timeout_s=2) if e)[3] for _ in range(2)]
+    finally:
+        tree.close()
+    assert found == ["a.mp4", "b.mp4"]
