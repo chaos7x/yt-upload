@@ -8,6 +8,7 @@ reinzupacken), weil sowohl pipeline.py als auch youtube_api.py
 pipeline<->youtube_api-Import wäre sonst zirkulär.
 """
 
+import contextlib
 import json
 import logging
 import os
@@ -157,7 +158,7 @@ def _read_progress_file(work_path):
             logger.warning(f"Fortschritt in {progress_path} gehört zu einer anderen Datei gleichen Namens, wird ignoriert.")
             return {}
         return data
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:  # ValueError: kaputtes JSON oder UTF-8
         logger.warning(f"Konnte Progress-Datei {progress_path} nicht lesen, starte ohne Fortschritt: {e}")
         return {}
 
@@ -193,10 +194,18 @@ def save_segment_progress(work_path, progress, segment_time_sec=None):
 
 def _write_progress_file(work_path, data):
     progress_path = _progress_file_path(work_path)
+    # Erst daneben schreiben, dann ersetzen: ein Abbruch mittendrin (Platte
+    # voll, Stromausfall) ließe sonst auch den bisherigen Fortschritt verschwinden.
+    tmp_path = f"{progress_path}.tmp"
     try:
-        with open(progress_path, "w", encoding="utf-8") as f:
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(data, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, progress_path)
     except OSError as e:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
         logger.warning(f"Konnte Progress-Datei {progress_path} nicht schreiben: {e}")
 
 

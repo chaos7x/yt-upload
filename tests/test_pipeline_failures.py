@@ -181,3 +181,23 @@ def test_progress_follows_renamed_file_in_retry(pipeline, env, config, monkeypat
     os.rename(env.retry_dir / "video_1.mkv", env.in_dir / "video_1.mkv")
     pipeline.process_single_file(str(env.in_dir / "video_1.mkv"))
     assert [os.path.basename(u["file_path"]) for u in env.uploads] == ["video_part00.mkv", "video_1_part01.mkv"]
+
+
+class TestProgressFileRobustness:
+    def test_failed_write_keeps_previous_progress(self, fileutils, monkeypatch, tmp_path):
+        work = str(_video(tmp_path))
+        fileutils.save_segment_progress(work, {"a": "1"})
+
+        def disk_full(_data, f):
+            f.write("{")
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(fileutils.json, "dump", disk_full)
+        fileutils.save_segment_progress(work, {"a": "1", "b": "2"})
+        assert fileutils.load_segment_progress(work) == {"a": "1"}
+        assert _names(tmp_path) == [".video.mkv.progress.json", "video.mkv"]
+
+    def test_invalid_utf8_is_treated_as_no_progress(self, fileutils, tmp_path):
+        work = str(_video(tmp_path))
+        (tmp_path / ".video.mkv.progress.json").write_bytes(b'{"a": "\xff"}')
+        assert fileutils.load_segment_progress(work) == {}
